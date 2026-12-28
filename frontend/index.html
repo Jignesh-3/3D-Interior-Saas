@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Studio Kala — 3D Interior Showroom &amp; Approval Studio</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/css/styles.css?v=7" />
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ================================================================
+         SINGLE CLEAN TOP NAVIGATION BAR (~64px)
+         ================================================================ -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-mark" aria-hidden="true">SK</div>
+        <div class="brand-meta">
+          <span class="brand-title" id="studioName">Studio Kala Mumbai</span>
+          <select id="versionSelect" class="version-select" aria-label="Select Project and Version"></select>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Studio Workspaces">
+        <button class="nav-tab active" data-view="showroom" type="button">Showroom</button>
+        <button class="nav-tab" data-view="measurements" type="button">Measurements &amp; Photos</button>
+        <button class="nav-tab" data-view="ai-draft" type="button">AI Call Draft</button>
+        <button class="nav-tab" data-view="quote" type="button">Quote &amp; Lock</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="budget-pill-strip mono" id="budgetPillStrip" title="Click to inspect full BOQ & GST breakdown">
+          <span class="pill-muted">Target <strong id="hudTargetBudget">₹0</strong></span>
+          <span class="pill-dot">·</span>
+          <span>Live <strong id="hudLiveTotal">₹0</strong></span>
+          <span class="pill-dot">·</span>
+          <span id="hudDeltaPill" class="delta-inline within">₹0</span>
+        </div>
+
+        <button id="btnTopLock" class="btn btn-primary" type="button">Lock Quote</button>
+      </div>
+    </header>
+
+    <!-- Thin Immutable Banner when FINAL_LOCKED -->
+    <div id="lockedBanner" class="locked-banner hidden" role="status">
+      <span id="lockedBannerDetails">FINAL_LOCKED — Immutable specification. Edits return HTTP 409 Conflict.</span>
+      <div class="locked-banner-actions">
+        <a id="bannerPdfLink" class="btn btn-ghost-light btn-sm hidden" href="#" target="_blank" rel="noopener">GST Invoice PDF</a>
+        <button id="bannerGoQuote" class="btn btn-ghost-light btn-sm" type="button">Clone Paid Revision (v2)</button>
+      </div>
+    </div>
+
+    <!-- ================================================================
+         VIEW 1: SHOWROOM (3D WALKTHROUGH HERO — 75–80%+ CANVAS)
+         ================================================================ -->
+    <section id="view-showroom" class="view-section view-showroom">
+      <div class="showroom-stage" id="showroomStage">
+        <div id="threeContainer" class="three-container" aria-label="Interactive 3D Flat Showroom"></div>
+
+        <!-- Subtle Dismissible Walkthrough Control Hint (Top-Left) -->
+        <div id="walkthroughHint" class="walkthrough-hint" role="note">
+          <span>Drag to look · Click floor or WASD to move · Click decor to drag</span>
+          <button id="btnDismissHint" class="hint-close" type="button" aria-label="Dismiss hint">×</button>
+        </div>
+
+        <!-- Minimal Top-Right Camera & Staging Controls -->
+        <div class="viewport-controls">
+          <button id="btnCamCenter" class="vp-chip" type="button" title="Move to center of active room">
+            Room Center
+          </button>
+          <button id="btnCamSeating" class="vp-chip" type="button" title="Seated view at eye height (1.15m) facing accent wall">
+            From Sofa / Bed
+          </button>
+          <button id="btnCamFaceWall" class="vp-chip" type="button" title="Stand straight-on facing the selected wall">
+            Face Selected Wall
+          </button>
+          <button id="btnLookCeiling" class="vp-chip" type="button" title="Tilt up to inspect POP ceiling & chandelier">
+            Look at Ceiling
+          </button>
+          <button id="btnToggleDoor" class="vp-chip" type="button" title="Swing Main Entry Door open or closed">
+            Main Door: Closed
+          </button>
+          <button id="btnToggleDecor" class="vp-chip active" type="button" title="Show or hide interior staging decor">
+            Decor
+          </button>
+          <button id="btnResetCamera" class="vp-chip" type="button" title="Reset architectural camera angle">
+            Reset
+          </button>
+          <button id="btnToggleStudioDrawer" class="vp-chip vp-chip-drawer" type="button" title="Collapse or expand Material Studio">
+            Hide Studio →
+          </button>
+        </div>
+
+        <!-- ONE Slim Bottom Room-Switcher Dock -->
+        <nav class="room-dock" id="streetviewNav" aria-label="Room Switcher"></nav>
+      </div>
+
+      <!-- Compact Collapsible Right-Hand Material Studio Drawer (~320px) -->
+      <aside id="materialDrawer" class="material-drawer" aria-label="Material Studio">
+        <div class="drawer-top">
+          <div>
+            <span class="eyebrow">Material Studio</span>
+            <h2 class="drawer-room-heading" id="drawerRoomHeading">Living Hall</h2>
+          </div>
+          <span class="room-dim-caption mono" id="drawerRoomDims">16 × 11 ft</span>
+        </div>
+
+        <div class="studio-tabs studio-tabs-6" role="tablist">
+          <button class="studio-tab active" data-category="WALL" role="tab" type="button">Walls</button>
+          <button class="studio-tab" data-category="WALL_DECOR" role="tab" type="button">Wall Decor</button>
+          <button class="studio-tab" data-category="POP_CEILING" role="tab" type="button">Ceilings</button>
+          <button class="studio-tab" data-category="LIGHTING" role="tab" type="button">Lighting</button>
+          <button class="studio-tab" data-category="LAMINATE" role="tab" type="button">Laminates</button>
+          <button class="studio-tab" data-category="FURNITURE" role="tab" type="button">Furniture</button>
+        </div>
+
+        <!-- Per-Wall Context & Selector Chips (Visible in Walls & Wall Decor tabs) -->
+        <div id="wallScopeBar" class="wall-scope-bar hidden">
+          <div class="wall-editing-row">
+            <span class="wall-editing-label" id="wallEditingLabel">Editing: Living Hall · TV Wall</span>
+            <span class="mono muted-sm" id="wallEditingArea">152 sq ft</span>
+          </div>
+          <div id="wallChipsRow" class="wall-chips-row"></div>
+          <div id="wallPositionBar" class="wall-position-bar hidden">
+            <span class="wall-pos-caption">Drag ornament directly on wall</span>
+            <button id="btnResetDecorPos" type="button" class="pos-chip">Reset Position</button>
+          </div>
+          <button id="btnApplyAllRoomWalls" type="button" class="btn-apply-room-walls hidden">
+            Apply selected finish to all walls in this room
+          </button>
+        </div>
+
+        <div id="swatchList" class="swatch-scroll"></div>
+      </aside>
+    </section>
+
+    <!-- ================================================================
+         VIEW 2: MEASUREMENTS & PHOTOS (SPACIOUS SITE INTAKE WORKSPACE)
+         ================================================================ -->
+    <section id="view-measurements" class="view-section view-page hidden">
+      <div class="page-container">
+        <div class="page-header">
+          <div>
+            <span class="eyebrow">Site Intake &amp; Verification</span>
+            <h1 class="page-title">Room Measurements &amp; Mumbai Site Photos</h1>
+            <p class="page-subtitle">
+              Capture actual site dimensions, beam/column deductions, and per-room photos before locking the quote.
+            </p>
+          </div>
+          <button id="btnSaveAndShowroomTop" class="btn btn-primary" type="button">
+            Open in 3D Showroom →
+          </button>
+        </div>
+
+        <!-- Room Selector Bar -->
+        <div id="measRoomStrip" class="page-room-strip"></div>
+
+        <div class="two-col-grid">
+          <!-- Left Card: Dimensions & Verification Gate -->
+          <div class="editorial-card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow" id="measRoomCode">HALL</span>
+                <h2 class="card-title" id="measRoomTitle">Living Hall</h2>
+              </div>
+              <span id="measVerifiedPill" class="verify-pill unverified">Unverified</span>
+            </div>
+
+            <form id="dimensionsForm" class="clean-form">
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Length (ft)</span>
+                  <input type="number" step="0.25" min="2" max="80" id="inputLength" required />
+                </label>
+                <label class="field">
+                  <span>Width (ft)</span>
+                  <input type="number" step="0.25" min="2" max="80" id="inputWidth" required />
+                </label>
+                <label class="field">
+                  <span>Height (ft)</span>
+                  <input type="number" step="0.25" min="7" max="18" id="inputHeight" required />
+                </label>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Wardrobe / Carpentry Unit (sq ft)</span>
+                  <input type="number" step="1" min="0" max="500" id="inputWardrobe" required />
+                </label>
+                <label class="field">
+                  <span>Beam / Window Deductions (sq ft)</span>
+                  <input type="number" step="1" min="0" max="400" id="inputDeduction" required />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Mumbai Site Notes (RCC Beams, Columns, Offsets, Switchboards)</span>
+                <textarea id="inputSiteNotes" rows="3" placeholder="e.g. 14-inch RCC beam across hall ceiling; TV wall has 2 switchboard cutouts..."></textarea>
+              </label>
+
+              <div class="form-footer-row">
+                <button id="btnSaveDimsOnly" type="submit" class="btn btn-outline">Save Dimensions</button>
+                <button id="btnSaveAndOpen3D" type="button" class="btn btn-primary">
+                  Save &amp; Open in 3D Showroom →
+                </button>
+              </div>
+            </form>
+
+            <div class="card-divider"></div>
+
+            <!-- Site Verification Gate -->
+            <div class="verify-gate-box">
+              <div class="verify-gate-row">
+                <div>
+                  <div class="verify-gate-title">Site Verification Gate (<code>is_verified</code>)</div>
+                  <div class="muted-sm" id="measVerifySummary">All rooms must be site-verified before OTP Hard Lock.</div>
+                </div>
+                <button id="btnToggleVerify" type="button" class="btn btn-bronze">Mark Room Verified</button>
+              </div>
+              <div id="measUnverifiedNotice" class="verify-notice"></div>
+            </div>
+          </div>
+
+          <!-- Right Card: Per-Room Site Photo Gallery -->
+          <div class="editorial-card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">Site Reality Reference</span>
+                <h2 class="card-title" id="photoCardTitle">Living Hall Site Photos</h2>
+              </div>
+              <span class="mono muted-sm" id="photoCountLabel">0 photos</span>
+            </div>
+
+            <form id="photoUploadForm" class="photo-upload-bar">
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Site Tag</span>
+                  <select id="photoTagSelect" class="editorial-input">
+                    <option value="BEAM">BEAM (Ceiling Drop)</option>
+                    <option value="COLUMN">COLUMN (Protrusion)</option>
+                    <option value="OFFSET">OFFSET (Wall Niche)</option>
+                    <option value="SWITCHBOARD">SWITCHBOARD / DB Box</option>
+                    <option value="WINDOW">WINDOW / Sill</option>
+                    <option value="PLUMBING">PLUMBING Shaft</option>
+                    <option value="GENERAL">GENERAL Elevation</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Photo File</span>
+                  <input type="file" id="photoFileInput" accept="image/*" required />
+                </label>
+              </div>
+              <div class="upload-submit-row">
+                <input type="text" id="photoCaptionInput" class="editorial-input" placeholder="Caption e.g. 14-inch RCC beam across living ceiling" />
+                <button type="submit" id="btnUploadPhoto" class="btn btn-primary">Upload Photo</button>
+              </div>
+            </form>
+
+            <div id="photoGallery" class="photo-grid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         VIEW 3: AI CALL DRAFT (CLIENT INTAKE STUDIO)
+         ================================================================ -->
+    <section id="view-ai-draft" class="view-section view-page hidden">
+      <div class="page-container">
+        <div class="page-header">
+          <div>
+            <span class="eyebrow">AI Call-to-Draft Analyzer</span>
+            <h1 class="page-title">Client Discovery Intake Studio</h1>
+            <p class="page-subtitle">
+              Upload Hinglish or English discovery calls to generate a structured flat draft, inspect missing site flags, and review top recommended templates.
+            </p>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <!-- Left Card: Hinglish / English Call Upload Form -->
+          <div class="editorial-card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">New Project Draft</span>
+                <h2 class="card-title">Upload Call Recording or Transcript</h2>
+              </div>
+            </div>
+
+            <form id="callDraftForm" class="clean-form">
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Project Title</span>
+                  <input type="text" id="callTitle" required placeholder="e.g. Joshi 2BHK — Powai Lakeview" />
+                </label>
+                <label class="field">
+                  <span>Client Name</span>
+                  <input type="text" id="callClientName" required placeholder="e.g. Sneha Joshi" />
+                </label>
+              </div>
+
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>Flat Type</span>
+                  <select id="callFlatType" class="editorial-input">
+                    <option value="1BHK">1BHK</option>
+                    <option value="2BHK" selected>2BHK</option>
+                    <option value="3BHK">3BHK</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Target Budget (INR)</span>
+                  <input type="number" step="5000" min="50000" id="callBudget" value="500000" required />
+                </label>
+                <label class="field">
+                  <span>GST State Code</span>
+                  <input type="text" id="callStateCode" value="27" maxlength="2" pattern="[0-9]{2}" required />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Hinglish / English Call Transcript</span>
+                <textarea id="callTranscript" rows="5" placeholder="e.g. Namaste, Powai mein 2BHK flat hai, budget 5 lakh hai. Hall 16x11 warm cove POP ceiling aur fluted oak wall accent chahiye. Kitchen 10 by 8 champagne acrylic laminate aur master bedroom 13x11 sage limewash wall..."></textarea>
+              </label>
+
+              <label class="field">
+                <span>Optional Call Audio Recording (.mp3, .wav, .m4a)</span>
+                <input type="file" id="callAudioInput" accept="audio/*" />
+              </label>
+
+              <div class="form-footer-row">
+                <button type="submit" id="btnSubmitCallDraft" class="btn btn-primary">
+                  Analyze Call &amp; Create Unverified Draft
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Right Card: Extracted Gemini JSON, Missing Info Flags & Top Templates -->
+          <div class="stack-col">
+            <div class="editorial-card">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Intake Quality Check</span>
+                  <h2 class="card-title">Missing Info &amp; Verification Flags</h2>
+                </div>
+                <span class="mono muted-sm" id="aiProviderBadge">Active Project</span>
+              </div>
+              <div id="aiSummaryText" class="ai-summary-prose"></div>
+              <div id="missingFlagsList" class="flags-list"></div>
+            </div>
+
+            <div class="editorial-card">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Studio Rate Card Match</span>
+                  <h2 class="card-title">Top Recommended Room Templates</h2>
+                </div>
+                <button id="btnOpenDraftInShowroom" class="btn btn-outline btn-sm" type="button">
+                  View in Showroom →
+                </button>
+              </div>
+              <div id="templateMatchGrid" class="template-grid"></div>
+            </div>
+
+            <div class="editorial-card">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Structured Extraction</span>
+                  <h2 class="card-title">Gemini Draft JSON</h2>
+                </div>
+              </div>
+              <pre id="aiJsonViewer" class="json-viewer mono"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         VIEW 4: QUOTE & LOCK (EDITORIAL BOQ, GST INVOICE & OTP LOCK)
+         ================================================================ -->
+    <section id="view-quote" class="view-section view-page hidden">
+      <div class="page-container">
+        <div class="page-header">
+          <div>
+            <span class="eyebrow">Bill of Quantities &amp; GST Tax Schedule</span>
+            <h1 class="page-title" id="quotePageTitle">Quote &amp; Client Approval</h1>
+            <p class="page-subtitle" id="quotePageSub">
+              Exact server-computed DECIMAL(12,2) INR breakdown, SAC/HSN schedule, Indian GST split, and OTP Hard Lock.
+            </p>
+          </div>
+          <div class="quote-header-actions">
+            <a id="quotePdfBtn" class="btn btn-bronze hidden" href="#" target="_blank" rel="noopener">
+              Download GST Invoice PDF
+            </a>
+            <button id="btnQuoteBackShowroom" class="btn btn-outline" type="button">← Back to Showroom</button>
+          </div>
+        </div>
+
+        <!-- Editorial BOQ Table Card -->
+        <div class="editorial-card boq-card">
+          <div class="card-head">
+            <div>
+              <span class="eyebrow">Itemized Specification</span>
+              <h2 class="card-title">Room-by-Room Finishes, Seating &amp; Lighting</h2>
+            </div>
+            <span id="quoteStatusBadge" class="status-pill status-draft">DRAFT</span>
+          </div>
+
+          <div class="table-scroll">
+            <table class="boq-table">
+              <thead>
+                <tr>
+                  <th>Room</th>
+                  <th>Category</th>
+                  <th>Material / Specification</th>
+                  <th>SAC / HSN</th>
+                  <th class="num">Qty &amp; Unit</th>
+                  <th class="num">Rate (₹)</th>
+                  <th class="num">Taxable (₹)</th>
+                </tr>
+              </thead>
+              <tbody id="boqTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="boq-totals-panel mono" id="boqTotalsPanel"></div>
+        </div>
+
+        <!-- Dual Action Cards: OTP Hard Lock + Version History / Paid Revision v2 -->
+        <div class="two-col-grid" style="margin-top: 22px;">
+          <!-- OTP Hard Lock Card -->
+          <div class="editorial-card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">Atomic Approval Transaction</span>
+                <h2 class="card-title">OTP Hard Lock &amp; GST Invoice</h2>
+              </div>
+            </div>
+
+            <div id="quoteLockGateAlert" class="alert-oxblood hidden"></div>
+
+            <div id="quoteLockedInfo" class="locked-summary-box hidden"></div>
+
+            <div id="quoteOtpControls" class="clean-form">
+              <p class="muted-sm" style="margin: 0;">
+                Locking executes inside a MySQL <code>SELECT ... FOR UPDATE</code> transaction, allocates a gapless
+                FY sequential invoice number, and rejects any subsequent edit with <code>HTTP 409 Conflict</code>.
+              </p>
+
+              <div class="otp-request-row">
+                <button id="btnRequestOtp" class="btn btn-outline" type="button">1. Request Approval OTP</button>
+                <span id="otpHintText" class="mono muted-sm"></span>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>2. Client OTP Code</span>
+                  <input type="text" id="inputOtpCode" placeholder="e.g. 123456" maxlength="10" />
+                </label>
+                <label class="field">
+                  <span>GST Document Type</span>
+                  <select id="lockDocType" class="editorial-input">
+                    <option value="INVOICE">Tax Invoice (GST)</option>
+                    <option value="PROFORMA">Proforma Invoice (GST)</option>
+                  </select>
+                </label>
+              </div>
+
+              <button id="btnConfirmLock" class="btn btn-oxblood" type="button">
+                Confirm FINAL_LOCKED &amp; Generate GST PDF
+              </button>
+            </div>
+          </div>
+
+          <!-- Version History & Paid Revision Clone (v2) Card -->
+          <div class="editorial-card">
+            <div class="card-head">
+              <div>
+                <span class="eyebrow">Revision Governance</span>
+                <h2 class="card-title">Version History &amp; Paid Revision (v2)</h2>
+              </div>
+            </div>
+
+            <div id="versionHistoryList" class="version-history-list"></div>
+
+            <div class="card-divider"></div>
+
+            <div id="cloneRevisionPanel" class="clean-form">
+              <div class="verify-gate-title">Clone Locked Version into Paid Revision (v2+)</div>
+              <p class="muted-sm" style="margin: 0;">
+                Available once the active version is <strong>FINAL_LOCKED</strong>. Preserves v1 &amp; its GST invoice immutably.
+              </p>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Revision Fee (INR, excl. GST)</span>
+                  <input type="number" step="500" min="0" id="inputRevisionFee" value="15000.00" />
+                </label>
+                <label class="field">
+                  <span>Change Remarks</span>
+                  <input type="text" id="inputRevisionRemarks" placeholder="e.g. Kitchen acrylic upgrade" />
+                </label>
+              </div>
+              <button id="btnConfirmClone" class="btn btn-bronze" type="button">
+                Clone Paid Revision (v2)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js?v=7"></script>
+</body>
+</html>
