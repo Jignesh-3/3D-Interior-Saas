@@ -221,6 +221,54 @@ class WallCustomizationRequest(BaseModel):
     apply_to_all_room_walls: bool = False
 
 
+class RoomFurnitureUpdate(BaseModel):
+    dining_item_code: str | None = Field(default=None, max_length=40)
+    dining_u: float | None = Field(default=None, ge=0.0, le=1.0)
+    dining_w: float | None = Field(default=None, ge=0.0, le=1.0)
+    accent_item_code: str | None = Field(default=None, max_length=40)
+    accent_u: float | None = Field(default=None, ge=0.0, le=1.0)
+    accent_w: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class ManualRoomInput(BaseModel):
+    room_code: str = Field(..., min_length=2, max_length=40)
+    display_name: str = Field(..., min_length=2, max_length=100)
+    length_ft: DimDecimal = Field(..., gt=Decimal("1.00"), le=Decimal("100.00"))
+    width_ft: DimDecimal = Field(..., gt=Decimal("1.00"), le=Decimal("100.00"))
+    height_ft: DimDecimal = Field(default=Decimal("9.50"), gt=Decimal("6.00"), le=Decimal("20.00"))
+    wardrobe_sqft: DimDecimal = Field(default=Decimal("40.00"), ge=Decimal("0.00"))
+    deduction_sqft: DimDecimal = Field(default=Decimal("18.00"), ge=Decimal("0.00"))
+    site_notes: str | None = None
+
+
+class ManualProjectCreate(BaseModel):
+    title: str = Field(..., min_length=2, max_length=200)
+    client_name: str = Field(..., min_length=2, max_length=150)
+    flat_type: str = Field(default="2BHK", max_length=50)
+    client_state_code: str = Field(default="27", min_length=2, max_length=2)
+    target_budget: INRDecimal = Field(..., ge=Decimal("0.00"))
+    site_address: str | None = None
+    client_gstin: str | None = None
+    rooms: list[ManualRoomInput] = Field(..., min_length=1)
+
+    @field_validator("client_state_code")
+    @classmethod
+    def validate_manual_state_code(cls, value: str) -> str:
+        if not STATE_CODE_REGEX.match(value):
+            raise ValueError("client_state_code must be a 2-digit Indian GST state code (e.g. '27').")
+        return value
+
+    @field_validator("client_gstin")
+    @classmethod
+    def validate_manual_gstin(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None
+        cleaned = value.strip().upper()
+        if not GSTIN_REGEX.match(cleaned):
+            raise ValueError("client_gstin must be a valid 15-character Indian GSTIN.")
+        return cleaned
+
+
 class VersionSlotOptionRead(ORMBase):
     id: int
     studio_id: int

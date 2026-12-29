@@ -469,6 +469,109 @@ MUMBAI_RATE_CARD_SEED: list[dict] = [
             "finish_label": "Concrete Grey",
         },
     },
+    # --- 6 FURNITURE ITEMS (4 Dining Sets + 2 Accent Chair Options, DECIMAL(12,2)) ---
+    {
+        "item_code": "FURN-DINING-4SEATER",
+        "name": "4-Seater Compact Rectangular Dining",
+        "description": "Warm walnut top, tapered wooden legs & 4 upholstered chairs — ideal for Mumbai 1BHK/2BHK.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("38500.00"),
+        "sac_hsn_code": "9403",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "dining",
+            "preset_id": "dining_4_rect",
+            "hex": "#7D5636",
+            "accent": "#D8CFC0",
+            "subtitle": "Walnut Top · 4 Upholstered Chairs",
+        },
+    },
+    {
+        "item_code": "FURN-DINING-6MARBLE",
+        "name": "6-Seater Marble / Sintered Stone Dining",
+        "description": "Cream veined sintered stone top, matte-black/bronze pedestal base & 6 cushioned chairs.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("74000.00"),
+        "sac_hsn_code": "9403",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "dining",
+            "preset_id": "dining_6_marble",
+            "hex": "#EFECE5",
+            "accent": "#9E7B4F",
+            "subtitle": "Cream Veined Stone · 6 Chairs",
+        },
+    },
+    {
+        "item_code": "FURN-DINING-ROUND",
+        "name": "Round Pedestal Bistro Table",
+        "description": "4-seater round oak bistro table on fluted pedestal with curved sculptural chairs.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("44000.00"),
+        "sac_hsn_code": "9403",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "dining",
+            "preset_id": "dining_round_bistro",
+            "hex": "#B88A5B",
+            "accent": "#EAE3D7",
+            "subtitle": "Round Oak · 4 Sculptural Chairs",
+        },
+    },
+    {
+        "item_code": "FURN-DINING-NONE",
+        "name": "None / Keep Existing Dining",
+        "description": "Hides dining set for flats where the homeowner already owns a dining table.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("0.00"),
+        "sac_hsn_code": "9403",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "dining",
+            "preset_id": "dining_none",
+            "hex": "#EDE8DF",
+            "accent": "#CFC7B8",
+            "subtitle": "Keep Existing / Open Floor",
+        },
+    },
+    {
+        "item_code": "FURN-ACCENT-CHAIR",
+        "name": "Sculptural Lounge Accent Chair",
+        "description": "Solid walnut lounge frame with cream bouclé upholstery and brass ferrules.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("18500.00"),
+        "sac_hsn_code": "9401",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "accent_chair",
+            "preset_id": "accent_chair",
+            "hex": "#E8E1D5",
+            "accent": "#6E4A2E",
+            "subtitle": "Walnut Frame · Bouclé Cushion",
+        },
+    },
+    {
+        "item_code": "FURN-ACCENT-NONE",
+        "name": "No Extra Accent Chair",
+        "description": "Keep floor open without an additional lounge accent chair.",
+        "slot_category": SlotCategory.FURNITURE,
+        "unit_type": UnitType.LUMPSUM,
+        "unit_rate": Decimal("0.00"),
+        "sac_hsn_code": "9401",
+        "gst_rate_pct": Decimal("18.00"),
+        "material_meta": {
+            "kind": "accent_chair",
+            "preset_id": "accent_none",
+            "hex": "#EDE8DF",
+            "accent": "#CFC7B8",
+            "subtitle": "Omit Extra Accent Chair",
+        },
+    },
 ]
 
 
@@ -796,6 +899,24 @@ def main() -> None:
     ensure_database_exists()
     print(f"[OK] Database `{settings.DB_NAME}` verified on {settings.DB_HOST}:{settings.DB_PORT}.")
     Base.metadata.create_all(bind=engine)
+    # Safe additive migration for existing DBs so FURNITURE rate-card items seed cleanly
+    with engine.connect() as conn:
+        enum_type = conn.execute(
+            text(
+                "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'rate_card_items' "
+                "AND COLUMN_NAME = 'slot_category'"
+            )
+        ).scalar()
+        if enum_type and "'FURNITURE'" not in str(enum_type):
+            conn.execute(
+                text(
+                    "ALTER TABLE rate_card_items MODIFY COLUMN slot_category "
+                    "ENUM('WALL', 'POP_CEILING', 'LAMINATE', 'FURNITURE', 'GENERAL') NOT NULL"
+                )
+            )
+            conn.commit()
     print("[OK] All 11 multi-tenant tables verified/created.")
     seed_demo_data()
 

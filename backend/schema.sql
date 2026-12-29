@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS rate_card_items (
     item_code VARCHAR(40) NOT NULL,
     name VARCHAR(150) NOT NULL,
     description TEXT NULL,
-    slot_category ENUM('WALL', 'POP_CEILING', 'LAMINATE', 'GENERAL') NOT NULL,
+    slot_category ENUM('WALL', 'POP_CEILING', 'LAMINATE', 'FURNITURE', 'GENERAL') NOT NULL,
     unit_type ENUM('SQFT', 'SHEET', 'METER', 'LUMPSUM') NOT NULL,
     unit_rate DECIMAL(12, 2) NOT NULL,
     sac_hsn_code VARCHAR(20) NOT NULL COMMENT 'SAC/HSN code for Indian GST invoice',

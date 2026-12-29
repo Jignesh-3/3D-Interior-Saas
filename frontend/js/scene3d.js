@@ -139,6 +139,15 @@ export const WALL_DECOR_BOUNDS = {
   none: { halfW: 0.2, halfH: 0.2 },
 };
 
+export const FLOOR_FURNITURE_BOUNDS = {
+  dining_4_rect: { halfX: 0.74, halfZ: 0.66 },
+  dining_6_marble: { halfX: 1.0, halfZ: 0.72 },
+  dining_round_bistro: { halfX: 0.78, halfZ: 0.78 },
+  dining_none: { halfX: 0.2, halfZ: 0.2 },
+  accent_chair: { halfX: 0.4, halfZ: 0.4 },
+  accent_none: { halfX: 0.2, halfZ: 0.2 },
+};
+
 const SHARED_WALL_GAP = 0.24;
 
 export const COUCH_PRESETS = [
@@ -241,12 +250,20 @@ export const LIGHTING_MODES = [
 export class FlatWalkthroughScene {
   constructor(
     container,
-    { onRoomSelect, onWallSelect, onWallDecorMoved, onDoorToggle, onCeilingViewChange } = {}
+    {
+      onRoomSelect,
+      onWallSelect,
+      onWallDecorMoved,
+      onFloorFurnitureMoved,
+      onDoorToggle,
+      onCeilingViewChange,
+    } = {}
   ) {
     this.container = container;
     this.onRoomSelect = onRoomSelect;
     this.onWallSelect = onWallSelect;
     this.onWallDecorMoved = onWallDecorMoved;
+    this.onFloorFurnitureMoved = onFloorFurnitureMoved;
     this.onDoorToggle = onDoorToggle;
     this.onCeilingViewChange = onCeilingViewChange;
 
@@ -297,8 +314,10 @@ export class FlatWalkthroughScene {
     this.interactiveWallMeshes = [];
     this.interactiveFloorMeshes = [];
     this.interactiveDecorMeshes = [];
+    this.interactiveFloorFurnitureMeshes = [];
     this.renderedDoorKeys = new Set();
     this.draggingDecor = null;
+    this.draggingFloorFurniture = null;
     this.isPanning = false;
     this.keysPressed = new Set();
     this.floorStepRing = null;
@@ -432,6 +451,20 @@ export class FlatWalkthroughScene {
     return pos;
   }
 
+  _clampFloorFurnitureXZ(entry, presetId, rawX, rawZ) {
+    const b = FLOOR_FURNITURE_BOUNDS[presetId] || { halfX: 0.5, halfZ: 0.5 };
+    const margin = 0.14;
+    const minX = -entry.lenM / 2 + b.halfX + margin;
+    const maxX = entry.lenM / 2 - b.halfX - margin;
+    const minZ = -entry.widM / 2 + b.halfZ + margin;
+    const maxZ = entry.widM / 2 - b.halfZ - margin;
+    const x = minX > maxX ? 0 : Math.max(minX, Math.min(maxX, rawX));
+    const z = minZ > maxZ ? 0 : Math.max(minZ, Math.min(maxZ, rawZ));
+    const u = Number(Math.max(0, Math.min(1, (x + entry.lenM / 2) / entry.lenM)).toFixed(4));
+    const w = Number(Math.max(0, Math.min(1, (z + entry.widM / 2) / entry.widM)).toFixed(4));
+    return { x, z, u, w };
+  }
+
   _bindEvents() {
     const dom = this.renderer.domElement;
 
@@ -449,41 +482,85 @@ export class FlatWalkthroughScene {
         return;
       }
 
-      if (this._updatePointerNDC(e) && this.interactiveDecorMeshes.length > 0) {
+      if (this._updatePointerNDC(e)) {
         this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-        const decorHits = this.raycaster.intersectObjects(this.interactiveDecorMeshes, false);
-        if (decorHits.length > 0 && decorHits[0].distance < 9.5) {
-          const { roomId, wallId } = decorHits[0].object.userData;
-          const entry = this.roomEntries.get(roomId);
-          const wallObj = entry && entry.walls.get(wallId);
-          if (wallObj && wallObj.decorHolder) {
-            // 1. Disable camera orbit/walk while dragging decor on its wall
-            this.isDragging = false;
-            this.isPanning = false;
-            this.dragMoved = false;
-            const plane = this._buildWallDragPlane(wallObj.wallAnchor);
-            const hitWorld = new THREE.Vector3();
-            let offsetX = 0;
-            let offsetY = 0;
-            if (this.raycaster.ray.intersectPlane(plane, hitWorld)) {
-              const localHit = wallObj.wallAnchor.worldToLocal(hitWorld.clone());
-              offsetX = wallObj.decorHolder.position.x - localHit.x;
-              offsetY = wallObj.decorHolder.position.y - localHit.y;
+
+        // 1. Check Wall Decor Drag first
+        if (this.interactiveDecorMeshes.length > 0) {
+          const decorHits = this.raycaster.intersectObjects(this.interactiveDecorMeshes, false);
+          if (decorHits.length > 0 && decorHits[0].distance < 9.5) {
+            const { roomId, wallId } = decorHits[0].object.userData;
+            const entry = this.roomEntries.get(roomId);
+            const wallObj = entry && entry.walls.get(wallId);
+            if (wallObj && wallObj.decorHolder) {
+              this.isDragging = false;
+              this.isPanning = false;
+              this.dragMoved = false;
+              const plane = this._buildWallDragPlane(wallObj.wallAnchor);
+              const hitWorld = new THREE.Vector3();
+              let offsetX = 0;
+              let offsetY = 0;
+              if (this.raycaster.ray.intersectPlane(plane, hitWorld)) {
+                const localHit = wallObj.wallAnchor.worldToLocal(hitWorld.clone());
+                offsetX = wallObj.decorHolder.position.x - localHit.x;
+                offsetY = wallObj.decorHolder.position.y - localHit.y;
+              }
+              this.draggingDecor = {
+                roomId,
+                wallId,
+                wallObj,
+                plane,
+                offsetX,
+                offsetY,
+                moved: false,
+              };
+              if (wallObj.decorDragOutline) wallObj.decorDragOutline.visible = true;
+              dom.style.cursor = "grabbing";
+              this.highlightWall(roomId, wallId);
+              if (this.onWallSelect) this.onWallSelect(roomId, wallId, { silent: true });
+              return;
             }
-            this.draggingDecor = {
-              roomId,
-              wallId,
-              wallObj,
-              plane,
-              offsetX,
-              offsetY,
-              moved: false,
-            };
-            if (wallObj.decorDragOutline) wallObj.decorDragOutline.visible = true;
-            dom.style.cursor = "grabbing";
-            this.highlightWall(roomId, wallId);
-            if (this.onWallSelect) this.onWallSelect(roomId, wallId, { silent: true });
-            return;
+          }
+        }
+
+        // 2. Check Floor Furniture Drag (Dining Set & Accent Chair)
+        if (this.interactiveFloorFurnitureMeshes.length > 0) {
+          const furnHits = this.raycaster.intersectObjects(
+            this.interactiveFloorFurnitureMeshes,
+            false
+          );
+          if (furnHits.length > 0 && furnHits[0].distance < 10.5) {
+            const { roomId, furnitureKey } = furnHits[0].object.userData;
+            const entry = this.roomEntries.get(roomId);
+            const slot = entry && entry.floorFurniture && entry.floorFurniture[furnitureKey];
+            if (slot && slot.holder) {
+              this.isDragging = false;
+              this.isPanning = false;
+              this.dragMoved = false;
+              const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+              const hitWorld = new THREE.Vector3();
+              let offsetX = 0;
+              let offsetZ = 0;
+              if (this.raycaster.ray.intersectPlane(floorPlane, hitWorld)) {
+                const localX = hitWorld.x - entry.center.x;
+                const localZ = hitWorld.z - entry.center.z;
+                offsetX = slot.holder.position.x - localX;
+                offsetZ = slot.holder.position.z - localZ;
+              }
+              this.draggingFloorFurniture = {
+                roomId,
+                furnitureKey,
+                entry,
+                slot,
+                plane: floorPlane,
+                offsetX,
+                offsetZ,
+                moved: false,
+              };
+              if (slot.dragOutline) slot.dragOutline.visible = true;
+              dom.style.cursor = "grabbing";
+              return;
+            }
           }
         }
       }
@@ -496,7 +573,7 @@ export class FlatWalkthroughScene {
     });
 
     window.addEventListener("pointermove", (e) => {
-      // Active click-and-drag of a mounted wall ornament (highest priority)
+      // Active click-and-drag of a mounted wall ornament
       if (this.draggingDecor) {
         this._updatePointerNDC(e);
         this.raycaster.setFromCamera(this.pointerNDC, this.camera);
@@ -518,6 +595,24 @@ export class FlatWalkthroughScene {
         return;
       }
 
+      // Active click-and-drag of Dining Set / Accent Chair on the floor
+      if (this.draggingFloorFurniture) {
+        this._updatePointerNDC(e);
+        this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+        const hitWorld = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.draggingFloorFurniture.plane, hitWorld)) {
+          const { entry, slot, offsetX, offsetZ } = this.draggingFloorFurniture;
+          const localX = hitWorld.x - entry.center.x + offsetX;
+          const localZ = hitWorld.z - entry.center.z + offsetZ;
+          const clamped = this._clampFloorFurnitureXZ(entry, slot.presetId, localX, localZ);
+          slot.holder.position.set(clamped.x, 0, clamped.z);
+          slot.u = clamped.u;
+          slot.w = clamped.w;
+          this.draggingFloorFurniture.moved = true;
+        }
+        return;
+      }
+
       // Optional Right-Click Pan (fine horizontal/vertical framing)
       if (this.isPanning) {
         const dx = e.clientX - this.lastPointerX;
@@ -535,10 +630,14 @@ export class FlatWalkthroughScene {
       }
 
       if (!this.isDragging) {
-        if (this.interactiveDecorMeshes.length > 0 && this._updatePointerNDC(e)) {
+        const draggables = [
+          ...this.interactiveDecorMeshes,
+          ...this.interactiveFloorFurnitureMeshes,
+        ];
+        if (draggables.length > 0 && this._updatePointerNDC(e)) {
           this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-          const hoverHits = this.raycaster.intersectObjects(this.interactiveDecorMeshes, false);
-          dom.style.cursor = hoverHits.length > 0 && hoverHits[0].distance < 9.5 ? "grab" : "";
+          const hoverHits = this.raycaster.intersectObjects(draggables, false);
+          dom.style.cursor = hoverHits.length > 0 && hoverHits[0].distance < 10.0 ? "grab" : "";
         }
         return;
       }
@@ -574,6 +673,17 @@ export class FlatWalkthroughScene {
         dom.style.cursor = "";
         if (moved && this.onWallDecorMoved) {
           this.onWallDecorMoved(roomId, wallId, wallObj.decorPreset, wallObj.decorU, wallObj.decorV);
+        }
+        return;
+      }
+
+      if (this.draggingFloorFurniture) {
+        const { roomId, furnitureKey, slot, moved } = this.draggingFloorFurniture;
+        if (slot.dragOutline) slot.dragOutline.visible = false;
+        this.draggingFloorFurniture = null;
+        dom.style.cursor = "";
+        if (moved && this.onFloorFurnitureMoved) {
+          this.onFloorFurnitureMoved(roomId, furnitureKey, slot.u, slot.w);
         }
         return;
       }
@@ -1375,6 +1485,21 @@ export class FlatWalkthroughScene {
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
+    } else if (pattern === "marble") {
+      // Cream sintered stone / marble subtle veining
+      ctx.fillStyle = hex || "#F2EFE9";
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 24; i++) {
+        ctx.strokeStyle = i % 3 === 0 ? "#C8B89E" : "#CFCAC0";
+        ctx.globalAlpha = 0.24;
+        ctx.lineWidth = 1.2 + (i % 3);
+        ctx.beginPath();
+        const y0 = rand() * 512;
+        ctx.moveTo(0, y0);
+        ctx.bezierCurveTo(170, y0 + (rand() - 0.5) * 120, 340, y0 + (rand() - 0.5) * 140, 512, rand() * 512);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     } else if (pattern === "backsplash") {
       ctx.fillStyle = "#F5F2EC";
       ctx.fillRect(0, 0, 512, 512);
@@ -1627,8 +1752,10 @@ export class FlatWalkthroughScene {
     this.interactiveWallMeshes = [];
     this.interactiveFloorMeshes = [];
     this.interactiveDecorMeshes = [];
+    this.interactiveFloorFurnitureMeshes = [];
     this.renderedDoorKeys.clear();
     this.draggingDecor = null;
+    this.draggingFloorFurniture = null;
     this.doorPivot = null;
 
     const centers = this._computeLayoutCenters(rooms);
@@ -1686,8 +1813,13 @@ export class FlatWalkthroughScene {
       });
       this._buildRoomCarpentry(roomGroup, room.room_code, lenM, widM, heiM, lamMat);
 
-      // 4. Hall Modular Couch Group
+      // 4. Hall Modular Couch Group + Draggable Dining Set & Accent Chair
       let couchGroup = null;
+      const floorFurniture = {
+        dining: { group: new THREE.Group(), holder: null, dragOutline: null, presetId: "dining_none", u: 0.77, w: 0.3 },
+        accent: { group: new THREE.Group(), holder: null, dragOutline: null, presetId: "accent_none", u: 0.18, w: 0.76 },
+      };
+      roomGroup.add(floorFurniture.dining.group, floorFurniture.accent.group);
       if (room.room_code === "HALL") {
         couchGroup = new THREE.Group();
         roomGroup.add(couchGroup);
@@ -1755,6 +1887,7 @@ export class FlatWalkthroughScene {
         lightingGroup,
         lamMat,
         couchGroup,
+        floorFurniture,
         decorGroup,
         accentGlowMeshes,
         markerRing,
@@ -1765,6 +1898,7 @@ export class FlatWalkthroughScene {
       // Apply any persisted per-wall mounted decor ornaments from MySQL `wall_overrides`
       const overrides = room.wall_overrides || {};
       for (const [wId, cfg] of Object.entries(overrides)) {
+        if (wId === "_furniture") continue;
         if (cfg && cfg.decor && cfg.decor.preset_id && cfg.decor.preset_id !== "none") {
           this.applyWallDecor(room.id, wId, cfg.decor.preset_id, {
             u: cfg.decor.u,
@@ -1772,6 +1906,25 @@ export class FlatWalkthroughScene {
             position: cfg.decor.position || "center",
           });
         }
+      }
+
+      // Apply persisted Dining Set & Accent Chair (default FURN-DINING-NONE until chosen so untouched projects keep exact pricing)
+      const furnCfg = overrides._furniture || {};
+      if (room.room_code === "HALL" || furnCfg.dining_item_code || furnCfg.accent_item_code) {
+        const diningPreset = this._furnitureCodeToPreset(
+          furnCfg.dining_item_code || "FURN-DINING-NONE"
+        );
+        const accentPreset = this._furnitureCodeToPreset(
+          furnCfg.accent_item_code || "FURN-ACCENT-NONE"
+        );
+        this.applyFloorFurniture(room.id, "dining", diningPreset, {
+          u: typeof furnCfg.dining_u === "number" ? furnCfg.dining_u : 0.77,
+          w: typeof furnCfg.dining_w === "number" ? furnCfg.dining_w : 0.3,
+        });
+        this.applyFloorFurniture(room.id, "accent", accentPreset, {
+          u: typeof furnCfg.accent_u === "number" ? furnCfg.accent_u : 0.18,
+          w: typeof furnCfg.accent_w === "number" ? furnCfg.accent_w : 0.76,
+        });
       }
     }
 
@@ -2650,6 +2803,280 @@ export class FlatWalkthroughScene {
     group.add(book, tray);
   }
 
+  _furnitureCodeToPreset(itemCode) {
+    const map = {
+      "FURN-DINING-4SEATER": "dining_4_rect",
+      "FURN-DINING-6MARBLE": "dining_6_marble",
+      "FURN-DINING-ROUND": "dining_round_bistro",
+      "FURN-DINING-NONE": "dining_none",
+      "FURN-ACCENT-CHAIR": "accent_chair",
+      "FURN-ACCENT-NONE": "accent_none",
+    };
+    return map[itemCode] || itemCode || "dining_none";
+  }
+
+  _rebuildInteractiveFloorFurnitureList() {
+    this.interactiveFloorFurnitureMeshes = [];
+    for (const entry of this.roomEntries.values()) {
+      if (!entry.floorFurniture) continue;
+      for (const slot of Object.values(entry.floorFurniture)) {
+        if (!slot.holder) continue;
+        slot.holder.traverse((obj) => {
+          if (obj.isMesh && !obj.userData.isDragOutline) {
+            this.interactiveFloorFurnitureMeshes.push(obj);
+          }
+        });
+      }
+    }
+  }
+
+  /**
+   * Build procedural Dining Table & Chairs or Sculptural Accent Chair on the floor
+   * with full click-and-drag support and safe wall-boundary clamping.
+   */
+  applyFloorFurniture(roomId, furnitureKey, presetId, placement = {}) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !entry.floorFurniture || !entry.floorFurniture[furnitureKey]) return;
+    const slot = entry.floorFurniture[furnitureKey];
+
+    while (slot.group.children.length > 0) slot.group.remove(slot.group.children[0]);
+    slot.holder = null;
+    slot.dragOutline = null;
+    slot.presetId = presetId || (furnitureKey === "dining" ? "dining_none" : "accent_none");
+
+    if (
+      !presetId ||
+      presetId === "dining_none" ||
+      presetId === "accent_none" ||
+      presetId === "none"
+    ) {
+      this._rebuildInteractiveFloorFurnitureList();
+      return;
+    }
+
+    const defaultU = furnitureKey === "dining" ? 0.77 : 0.18;
+    const defaultW = furnitureKey === "dining" ? 0.3 : 0.76;
+    const u = typeof placement.u === "number" ? placement.u : slot.u ?? defaultU;
+    const w = typeof placement.w === "number" ? placement.w : slot.w ?? defaultW;
+
+    const rawX = (u - 0.5) * entry.lenM;
+    const rawZ = (w - 0.5) * entry.widM;
+    const clamped = this._clampFloorFurnitureXZ(entry, presetId, rawX, rawZ);
+    slot.u = clamped.u;
+    slot.w = clamped.w;
+
+    const holder = new THREE.Group();
+    holder.position.set(clamped.x, 0, clamped.z);
+    slot.group.add(holder);
+    slot.holder = holder;
+
+    const bounds = FLOOR_FURNITURE_BOUNDS[presetId] || { halfX: 0.5, halfZ: 0.5 };
+    // Subtle aged-bronze floor footprint shown while dragging
+    const outlineMat = new THREE.MeshBasicMaterial({
+      color: "#9E7B4F",
+      transparent: true,
+      opacity: 0.75,
+    });
+    const dragOutline = new THREE.Group();
+    dragOutline.visible = false;
+    const ow = bounds.halfX * 2 + 0.08;
+    const oz = bounds.halfZ * 2 + 0.08;
+    const barN = new THREE.Mesh(new THREE.BoxGeometry(ow, 0.012, 0.025), outlineMat);
+    barN.position.set(0, 0.018, -oz / 2);
+    const barS = barN.clone();
+    barS.position.z = oz / 2;
+    const barW = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.012, oz), outlineMat);
+    barW.position.set(-ow / 2, 0.018, 0);
+    const barE = barW.clone();
+    barE.position.x = ow / 2;
+    for (const seg of [barN, barS, barW, barE]) {
+      seg.userData = { isDragOutline: true };
+      dragOutline.add(seg);
+    }
+    holder.add(dragOutline);
+    slot.dragOutline = dragOutline;
+
+    const walnutMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#7A5233", accent: "#4E321C", pattern: "woodgrain" }, 1, 1),
+      roughness: 0.44,
+    });
+    const oakMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#C09260", accent: "#94683B", pattern: "woodgrain" }, 1, 1),
+      roughness: 0.48,
+    });
+    const marbleMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#F2EFE9", accent: "#C8B89E", pattern: "marble" }, 1, 1),
+      roughness: 0.2,
+      metalness: 0.06,
+    });
+    const blackMetalMat = new THREE.MeshStandardMaterial({ color: "#232524", roughness: 0.35, metalness: 0.72 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: "#AD8651", roughness: 0.28, metalness: 0.78 });
+    const linenCushMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#E2DACD", accent: "#C4B9A6", pattern: "linen" }, 2, 2),
+      roughness: 0.88,
+    });
+    const boucleMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#EEE9E0", accent: "#CFC7B8", pattern: "boucle" }, 2, 2),
+      roughness: 0.92,
+    });
+
+    const addDiningChair = (cx, cz, rotY, frameMat, seatMat) => {
+      const ch = new THREE.Group();
+      ch.position.set(cx, 0, cz);
+      ch.rotation.y = rotY;
+      // 4 slim tapered legs
+      for (const lx of [-0.18, 0.18]) {
+        for (const lz of [-0.18, 0.18]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.45, 8), frameMat);
+          leg.position.set(lx, 0.225, lz);
+          ch.add(leg);
+        }
+      }
+      // Cushioned seat
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), seatMat);
+      seat.position.set(0, 0.46, 0);
+      // Curved backrest uprights + cushioned back pad
+      for (const lx of [-0.17, 0.17]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.014, 0.4, 8), frameMat);
+        post.position.set(lx, 0.66, -0.19);
+        post.rotation.x = -0.08;
+        ch.add(post);
+      }
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.22, 0.05), seatMat);
+      back.position.set(0, 0.74, -0.2);
+      back.rotation.x = -0.08;
+      ch.add(seat, back);
+      holder.add(ch);
+    };
+
+    if (presetId === "dining_4_rect") {
+      // 1. 4-Seater Compact Rectangular (warm walnut top, tapered legs, 4 upholstered chairs)
+      const tw = 1.2;
+      const td = 0.76;
+      const top = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.045, td), walnutMat);
+      top.position.y = 0.75;
+      top.castShadow = true;
+      holder.add(top);
+
+      for (const lx of [-tw / 2 + 0.09, tw / 2 - 0.09]) {
+        for (const lz of [-td / 2 + 0.08, td / 2 - 0.08]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.018, 0.73, 10), walnutMat);
+          leg.position.set(lx, 0.365, lz);
+          holder.add(leg);
+        }
+      }
+      // Subtle linen runner & stoneware bowl
+      const runner = new THREE.Mesh(new THREE.BoxGeometry(tw * 0.86, 0.006, 0.22), linenCushMat);
+      runner.position.y = 0.776;
+      const bowl = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.075, 0.065, 20),
+        new THREE.MeshStandardMaterial({ color: "#DFD7C8", roughness: 0.55 })
+      );
+      bowl.position.y = 0.81;
+      holder.add(runner, bowl);
+
+      addDiningChair(-0.3, -td / 2 - 0.16, 0, walnutMat, linenCushMat);
+      addDiningChair(0.3, -td / 2 - 0.16, 0, walnutMat, linenCushMat);
+      addDiningChair(-0.3, td / 2 + 0.16, Math.PI, walnutMat, linenCushMat);
+      addDiningChair(0.3, td / 2 + 0.16, Math.PI, walnutMat, linenCushMat);
+    } else if (presetId === "dining_6_marble") {
+      // 2. 6-Seater Marble / Sintered Stone (veined top, matte-black/bronze pedestal, 6 cushioned chairs)
+      const tw = 1.62;
+      const td = 0.86;
+      const top = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.042, td), marbleMat);
+      top.position.y = 0.75;
+      top.castShadow = true;
+      const basePlinth = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.04, 0.44), blackMetalMat);
+      basePlinth.position.y = 0.02;
+      const colL = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 0.71, 20), blackMetalMat);
+      colL.position.set(-0.34, 0.38, 0);
+      const colR = colL.clone();
+      colR.position.x = 0.34;
+      const brassBandL = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.06, 20), brassMat);
+      brassBandL.position.set(-0.34, 0.12, 0);
+      const brassBandR = brassBandL.clone();
+      brassBandR.position.x = 0.34;
+      const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.03, 22), brassMat);
+      tray.position.y = 0.785;
+      holder.add(top, basePlinth, colL, colR, brassBandL, brassBandR, tray);
+
+      addDiningChair(-0.42, -td / 2 - 0.16, 0, blackMetalMat, boucleMat);
+      addDiningChair(0.42, -td / 2 - 0.16, 0, blackMetalMat, boucleMat);
+      addDiningChair(-0.42, td / 2 + 0.16, Math.PI, blackMetalMat, boucleMat);
+      addDiningChair(0.42, td / 2 + 0.16, Math.PI, blackMetalMat, boucleMat);
+      addDiningChair(-tw / 2 - 0.16, 0, Math.PI / 2, blackMetalMat, boucleMat);
+      addDiningChair(tw / 2 + 0.16, 0, -Math.PI / 2, blackMetalMat, boucleMat);
+    } else if (presetId === "dining_round_bistro") {
+      // 3. Round Pedestal Bistro Table (4-seater round oak + fluted pedestal + radial curved chairs)
+      const r = 0.54;
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.042, 36), oakMat);
+      top.position.y = 0.75;
+      top.castShadow = true;
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.71, 20), oakMat);
+      ped.position.y = 0.37;
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.04, 24), brassMat);
+      foot.position.y = 0.02;
+      const vase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.065, 0.18, 16),
+        new THREE.MeshStandardMaterial({ color: "#C5A068", roughness: 0.35, metalness: 0.5 })
+      );
+      vase.position.y = 0.86;
+      holder.add(top, ped, foot, vase);
+
+      for (let i = 0; i < 4; i++) {
+        const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+        const dist = r + 0.18;
+        addDiningChair(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          -ang - Math.PI / 2,
+          oakMat,
+          boucleMat
+        );
+      }
+    } else if (presetId === "accent_chair") {
+      // Sculptural Lounge Accent Chair (walnut frame + bouclé cushion + brass ferrules)
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.14, 0.64), boucleMat);
+      seat.position.set(0, 0.39, 0);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.42, 0.13), boucleMat);
+      back.position.set(0, 0.64, -0.25);
+      back.rotation.x = -0.18;
+      const pillow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.26, 0.1),
+        new THREE.MeshStandardMaterial({ color: "#9E7B4F", roughness: 0.88 })
+      );
+      pillow.position.set(0.04, 0.58, -0.13);
+      pillow.rotation.set(-0.2, 0.14, 0.06);
+      holder.add(seat, back, pillow);
+
+      for (const dir of [-1, 1]) {
+        const sideArm = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.05, 0.68), walnutMat);
+        sideArm.position.set(dir * 0.355, 0.56, -0.02);
+        const legF = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.015, 0.56, 8), walnutMat);
+        legF.position.set(dir * 0.355, 0.28, 0.28);
+        const legB = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.015, 0.56, 8), walnutMat);
+        legB.position.set(dir * 0.355, 0.28, -0.3);
+        const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.015, 0.06, 8), brassMat);
+        ferrule.position.set(dir * 0.355, 0.03, 0.28);
+        holder.add(sideArm, legF, legB, ferrule);
+      }
+      holder.rotation.y = 0.55;
+    }
+
+    // Tag all child meshes for direct floor click-and-drag raycasting
+    holder.traverse((obj) => {
+      if (obj.isMesh && !obj.userData.isDragOutline) {
+        obj.userData = { ...obj.userData, isFloorFurniture: true, roomId, furnitureKey };
+      }
+    });
+    this._rebuildInteractiveFloorFurnitureList();
+  }
+
   setShowDecor(visible) {
     this.showDecor = Boolean(visible);
     for (const entry of this.roomEntries.values()) {
@@ -3341,8 +3768,8 @@ export class FlatWalkthroughScene {
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.elapsedTime;
 
-    // Smooth WASD / Arrow keyboard walking at eye height (paused while dragging wall decor)
-    if (!this.draggingDecor && this.keysPressed.size > 0) {
+    // Smooth WASD / Arrow keyboard walking at eye height (paused while dragging decor or floor furniture)
+    if (!this.draggingDecor && !this.draggingFloorFurniture && this.keysPressed.size > 0) {
       let forwardInput = 0;
       let strafeInput = 0;
       if (this.keysPressed.has("w") || this.keysPressed.has("arrowup")) forwardInput += 1;

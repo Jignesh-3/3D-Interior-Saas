@@ -306,6 +306,9 @@ def recalculate_version_totals(
     dimensions, recalculate exact INR subtotal + GST + live_total + budget_delta,
     persist onto `project_versions`, and return a synced BudgetHUDRead payload.
     """
+    # Ensure any newly added rooms/options in this session are visible to SQL queries
+    db.flush()
+
     room_repo = TenantRepository(db, studio.id, ProjectRoom)
     opt_repo = TenantRepository(db, studio.id, VersionSlotOption)
 
@@ -340,13 +343,35 @@ def recalculate_version_totals(
             wall_selected_by_room[room.id] = opt
 
     # Second pass: accumulate totals, using exact per-wall SQFT pricing whenever a room
-    # has per-wall material overrides in `room.wall_overrides`
+    # has per-wall material overrides in `room.wall_overrides`, plus any persisted FURNITURE items
+    rc_repo = TenantRepository(db, studio.id, RateCardItem)
+    furniture_rate_by_code = {
+        item.item_code: item
+        for item in rc_repo.list_all(
+            RateCardItem.slot_category == SlotCategory.FURNITURE,
+            RateCardItem.is_active == True,  # noqa: E712
+        )
+    }
+
     rooms_with_wall_overrides: set[int] = set()
     for room in rooms:
         overrides = room.wall_overrides or {}
+
+        # Exact DECIMAL(12,2) pricing for room floor furniture (Dining Set & Accent Chair)
+        furn_cfg = overrides.get("_furniture")
+        if isinstance(furn_cfg, dict):
+            for code_key in ("dining_item_code", "accent_item_code"):
+                code = furn_cfg.get(code_key)
+                rc_item = furniture_rate_by_code.get(code) if code else None
+                if rc_item is not None and rc_item.unit_rate > ZERO:
+                    subtotal += rc_item.unit_rate
+                    gst_accumulator += q2(rc_item.unit_rate * (rc_item.gst_rate_pct / HUNDRED))
+
         has_material_override = any(
-            isinstance(cfg, dict) and cfg.get("slot_option_id") is not None
-            for cfg in overrides.values()
+            not str(k).startswith("_")
+            and isinstance(cfg, dict)
+            and cfg.get("slot_option_id") is not None
+            for k, cfg in overrides.items()
         )
         if not has_material_override:
             continue

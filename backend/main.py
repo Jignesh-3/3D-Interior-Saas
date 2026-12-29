@@ -24,6 +24,10 @@ from services.storage import storage_service
 BACKEND_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = (BACKEND_DIR.parent / "frontend").resolve()
 
+from pathlib import Path
+from fastapi.responses import FileResponse
+
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
@@ -42,6 +46,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             if not col:
                 conn.execute(
                     text("ALTER TABLE project_rooms ADD COLUMN wall_overrides JSON NULL AFTER site_notes")
+                )
+                conn.commit()
+            # Ensure rate_card_items.slot_category ENUM supports 'FURNITURE'
+            enum_type = conn.execute(
+                text(
+                    "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_NAME = 'rate_card_items' "
+                    "AND COLUMN_NAME = 'slot_category'"
+                )
+            ).scalar()
+            if enum_type and "'FURNITURE'" not in str(enum_type):
+                conn.execute(
+                    text(
+                        "ALTER TABLE rate_card_items MODIFY COLUMN slot_category "
+                        "ENUM('WALL', 'POP_CEILING', 'LAMINATE', 'FURNITURE', 'GENERAL') NOT NULL"
+                    )
                 )
                 conn.commit()
     except Exception:
@@ -68,6 +89,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+@app.get("/logo.png")
+def get_logo():
+    return FileResponse(FRONTEND_DIR / "assets" / "logo.png")
 
 @app.middleware("http")
 async def no_cache_frontend_in_dev(request, call_next):

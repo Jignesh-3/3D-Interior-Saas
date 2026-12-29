@@ -65,8 +65,26 @@ export const api = {
     return request("/api/studios/current");
   },
 
+  getRateCard() {
+    return request("/api/rate-card");
+  },
+
   listProjects() {
     return request("/api/projects");
+  },
+
+  createManualProject(payload) {
+    return request("/api/projects/manual", {
+      method: "POST",
+      json: payload,
+    });
+  },
+
+  updateRoomFurniture(roomId, payload) {
+    return request(`/api/rooms/${roomId}/furniture`, {
+      method: "PATCH",
+      json: payload,
+    });
   },
 
   getVersion(versionId) {

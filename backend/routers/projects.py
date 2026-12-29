@@ -27,6 +27,7 @@ from models import (
 from routers.deps import get_current_studio
 from schemas import (
     CloneRevisionRequest,
+    ManualProjectCreate,
     ProjectRead,
     ProjectVersionDetailRead,
     RateCardItemCreate,
@@ -148,6 +149,120 @@ def list_projects(
             }
         )
     return result
+
+
+@router.post("/projects/manual", status_code=status.HTTP_201_CREATED)
+def create_manual_project(
+    payload: ManualProjectCreate,
+    studio: Studio = Depends(get_current_studio),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Create a brand-new Project + v1 DRAFT + custom raw-measured rooms without
+    modifying or overwriting any existing project in MySQL.
+    """
+    proj_repo = TenantRepository(db, studio.id, Project)
+    ver_repo = TenantRepository(db, studio.id, ProjectVersion)
+    room_repo = TenantRepository(db, studio.id, ProjectRoom)
+    opt_repo = TenantRepository(db, studio.id, VersionSlotOption)
+    rc_repo = TenantRepository(db, studio.id, RateCardItem)
+    audit_repo = TenantRepository(db, studio.id, SelectionAuditLog)
+
+    project = proj_repo.create(
+        title=payload.title.strip(),
+        flat_type=payload.flat_type.strip(),
+        site_address=payload.site_address,
+        client_name=payload.client_name.strip(),
+        client_gstin=payload.client_gstin,
+        client_state_code=payload.client_state_code.strip(),
+        target_budget=payload.target_budget,
+        ai_summary=(
+            f"Manual flat intake ({payload.flat_type}) created with {len(payload.rooms)} "
+            f"custom-measured rooms for {payload.client_name.strip()}."
+        ),
+    )
+    db.flush()
+
+    version = ver_repo.create(
+        project_id=project.id,
+        version_number=1,
+        status=VersionStatus.DRAFT,
+        is_paid_revision=False,
+        revision_fee=Decimal("0.00"),
+    )
+    db.flush()
+
+    rate_card_items = rc_repo.list_all(RateCardItem.is_active == True)  # noqa: E712
+
+    seen_codes: set[str] = set()
+    for idx, room_in in enumerate(payload.rooms, start=1):
+        code = room_in.room_code.strip().upper().replace(" ", "_")
+        if code in seen_codes:
+            code = f"{code}_{idx}"
+        seen_codes.add(code)
+
+        mx, mz = DEFAULT_ROOM_MARKERS.get(
+            code, (Decimal(str((idx - 1) * 10)), Decimal("0.00"))
+        )
+        room = room_repo.create(
+            version_id=version.id,
+            room_code=code,
+            display_name=room_in.display_name.strip(),
+            length_ft=room_in.length_ft,
+            width_ft=room_in.width_ft,
+            height_ft=room_in.height_ft,
+            wardrobe_sqft=room_in.wardrobe_sqft,
+            deduction_sqft=room_in.deduction_sqft,
+            is_verified=False,
+            site_notes=room_in.site_notes,
+            marker_x=mx,
+            marker_z=mz,
+            display_order=idx,
+        )
+        db.flush()
+
+        for slot_cat in (
+            OptionSlotCategory.WALL,
+            OptionSlotCategory.POP_CEILING,
+            OptionSlotCategory.LAMINATE,
+        ):
+            matched = match_top_template_options(
+                rate_card_items=rate_card_items,
+                slot_category=slot_cat,
+                limit=6,
+            )
+            for opt_rank, (rc_item, score) in enumerate(matched):
+                opt_repo.create(
+                    version_id=version.id,
+                    room_id=room.id,
+                    rate_card_item_id=rc_item.id,
+                    slot_category=slot_cat,
+                    option_label=rc_item.name,
+                    unit_type=rc_item.unit_type,
+                    sac_hsn_code=rc_item.sac_hsn_code,
+                    gst_rate_pct=rc_item.gst_rate_pct,
+                    locked_rate=rc_item.unit_rate,
+                    material_meta=rc_item.material_meta,
+                    match_score=score,
+                    is_selected=(opt_rank == 0),
+                )
+
+    db.flush()
+    hud = recalculate_version_totals(db, studio, project, version)
+    audit_repo.create(
+        version_id=version.id,
+        action="MANUAL_PROJECT_CREATE",
+        new_state={"title": project.title, "room_count": len(payload.rooms)},
+        delta_inr=version.live_total,
+        remarks=f"Created new project '{project.title}' with custom raw dimensions.",
+    )
+    db.commit()
+
+    loaded = _load_version_detail(db, studio.id, version.id)
+    return {
+        "version": ProjectVersionDetailRead.model_validate(loaded).model_dump(mode="json"),
+        "hud": hud.model_dump(mode="json"),
+    }
 
 
 @router.post("/projects/from-call", status_code=status.HTTP_201_CREATED)
@@ -295,6 +410,7 @@ async def create_project_from_call(
                     is_selected=(opt_rank == 0),
                 )
 
+    db.flush()
     hud = recalculate_version_totals(db, studio, project, version)
     audit_repo.create(
         version_id=version.id,

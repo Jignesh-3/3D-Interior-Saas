@@ -55,6 +55,7 @@ class SlotCategory(str, enum.Enum):
     WALL = "WALL"
     POP_CEILING = "POP_CEILING"
     LAMINATE = "LAMINATE"
+    FURNITURE = "FURNITURE"
     GENERAL = "GENERAL"
 
 

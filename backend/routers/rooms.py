@@ -23,7 +23,9 @@ from models import (
     ProjectRoom,
     ProjectRoomPhoto,
     ProjectVersion,
+    RateCardItem,
     SelectionAuditLog,
+    SlotCategory,
     Studio,
     VersionSlotOption,
     VersionStatus,
@@ -33,6 +35,7 @@ from schemas import (
     ProjectRoomPhotoRead,
     ProjectRoomRead,
     RoomDimensionsUpdate,
+    RoomFurnitureUpdate,
     RoomVerifyRequest,
     WallCustomizationRequest,
 )
@@ -267,6 +270,75 @@ def customize_single_wall(
         },
         delta_inr=(version.live_total - prev_total).quantize(Decimal("0.01")),
         remarks=f"Customized {room.display_name} ({wall_id}).",
+    )
+
+    db.commit()
+    db.refresh(room)
+
+    return {
+        "room": ProjectRoomRead.model_validate(room).model_dump(mode="json"),
+        "hud": hud.model_dump(mode="json"),
+    }
+
+
+@router.patch("/rooms/{room_id}/furniture")
+def update_room_furniture(
+    room_id: int,
+    payload: RoomFurnitureUpdate,
+    studio: Studio = Depends(get_current_studio),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Persist Dining Set & Accent Chair rate-card selections and floor drag coordinates (u, w)
+    inside `project_rooms.wall_overrides["_furniture"]` and recalculate exact DECIMAL(12,2) totals.
+    Enforces `SELECT ... FOR UPDATE` and `HTTP 409 Conflict` when FINAL_LOCKED.
+    """
+    room, version, project = _get_room_and_lock_version(db, studio.id, room_id)
+    rc_repo = TenantRepository(db, studio.id, RateCardItem)
+    audit_repo = TenantRepository(db, studio.id, SelectionAuditLog)
+
+    for code in (payload.dining_item_code, payload.accent_item_code):
+        if code:
+            rc = rc_repo.get_one(
+                RateCardItem.item_code == code,
+                RateCardItem.slot_category == SlotCategory.FURNITURE,
+            )
+            if rc is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Furniture rate card item '{code}' not found for this studio.",
+                )
+
+    prev_total = version.live_total
+    overrides: dict[str, Any] = {
+        k: dict(v) if isinstance(v, dict) else v
+        for k, v in (room.wall_overrides or {}).items()
+    }
+    furn = dict(overrides.get("_furniture") or {})
+
+    if payload.dining_item_code is not None:
+        furn["dining_item_code"] = payload.dining_item_code
+    if payload.dining_u is not None:
+        furn["dining_u"] = round(payload.dining_u, 4)
+    if payload.dining_w is not None:
+        furn["dining_w"] = round(payload.dining_w, 4)
+    if payload.accent_item_code is not None:
+        furn["accent_item_code"] = payload.accent_item_code
+    if payload.accent_u is not None:
+        furn["accent_u"] = round(payload.accent_u, 4)
+    if payload.accent_w is not None:
+        furn["accent_w"] = round(payload.accent_w, 4)
+
+    overrides["_furniture"] = furn
+    room.wall_overrides = overrides
+
+    hud = recalculate_version_totals(db, studio, project, version)
+    audit_repo.create(
+        version_id=version.id,
+        action="FURNITURE_UPDATE",
+        new_state={"room_id": room.id, **furn},
+        delta_inr=(version.live_total - prev_total).quantize(Decimal("0.01")),
+        remarks=f"Updated {room.display_name} dining/accent furniture selection & placement.",
     )
 
     db.commit()

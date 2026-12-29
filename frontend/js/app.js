@@ -10,7 +10,7 @@
  *   4. Quote & Lock (Editorial BOQ/GST Schedule with per-wall line items, Version History & OTP Lock)
  */
 
-import { APIError, api } from "./api.js?v=7";
+import { APIError, api } from "./api.js?v=8";
 import {
   CHANDELIER_PRESETS,
   COUCH_PRESETS,
@@ -18,11 +18,65 @@ import {
   LIGHTING_MODES,
   WALL_DECOR_PRESETS,
   getRoomWallSpecs,
-} from "./scene3d.js?v=7";
+} from "./scene3d.js?v=8";
+
+const DEFAULT_NEW_PROJECT_ROOMS = [
+  {
+    room_code: "MAIN_DOOR",
+    display_name: "Main Door Foyer",
+    length_ft: 6.0,
+    width_ft: 5.0,
+    height_ft: 9.5,
+    wardrobe_sqft: 24.0,
+    deduction_sqft: 22.0,
+    site_notes: "Main safety door clearance & shoe rack niche",
+  },
+  {
+    room_code: "HALL",
+    display_name: "Living Hall",
+    length_ft: 15.0,
+    width_ft: 11.0,
+    height_ft: 9.5,
+    wardrobe_sqft: 48.0,
+    deduction_sqft: 44.0,
+    site_notes: "RCC ceiling beam depth & TV switchboard cutout",
+  },
+  {
+    room_code: "KITCHEN",
+    display_name: "Modular Kitchen",
+    length_ft: 10.0,
+    width_ft: 7.5,
+    height_ft: 9.5,
+    wardrobe_sqft: 84.0,
+    deduction_sqft: 32.0,
+    site_notes: "Parallel platform & gas pipeline offset",
+  },
+  {
+    room_code: "MASTER_BEDROOM",
+    display_name: "Master Bedroom",
+    length_ft: 12.5,
+    width_ft: 10.5,
+    height_ft: 9.5,
+    wardrobe_sqft: 92.0,
+    deduction_sqft: 28.0,
+    site_notes: "Corner column behind wardrobe & window ledge",
+  },
+  {
+    room_code: "WASHROOM",
+    display_name: "Master Washroom",
+    length_ft: 7.0,
+    width_ft: 4.5,
+    height_ft: 8.5,
+    wardrobe_sqft: 16.0,
+    deduction_sqft: 18.0,
+    site_notes: "Plumbing shaft offset & mirror vanity",
+  },
+];
 
 const state = {
   activeView: "showroom",
   studio: null,
+  rateCard: [],
   projects: [],
   version: null,
   hud: null,
@@ -188,6 +242,41 @@ function getWallDecorState(room, wallId) {
   };
 }
 
+function getHallRoom() {
+  if (!state.version || !state.version.rooms) return null;
+  return (
+    state.version.rooms.find((r) => r.room_code === "HALL") ||
+    state.version.rooms[0] ||
+    null
+  );
+}
+
+function getFurnitureRateItems(kind) {
+  return (state.rateCard || []).filter(
+    (item) =>
+      item.slot_category === "FURNITURE" &&
+      item.material_meta &&
+      item.material_meta.kind === kind
+  );
+}
+
+function getHallFurnitureState() {
+  const hall = getHallRoom();
+  const furn = (hall && hall.wall_overrides && hall.wall_overrides._furniture) || {};
+  return {
+    dining_item_code: furn.dining_item_code || "FURN-DINING-NONE",
+    dining_u: typeof furn.dining_u === "number" ? furn.dining_u : 0.77,
+    dining_w: typeof furn.dining_w === "number" ? furn.dining_w : 0.3,
+    accent_item_code: furn.accent_item_code || "FURN-ACCENT-NONE",
+    accent_u: typeof furn.accent_u === "number" ? furn.accent_u : 0.18,
+    accent_w: typeof furn.accent_w === "number" ? furn.accent_w : 0.76,
+  };
+}
+
+function getRateItemByCode(code) {
+  return (state.rateCard || []).find((i) => i.item_code === code) || null;
+}
+
 function isLocked() {
   return Boolean(state.version && state.version.status === "FINAL_LOCKED");
 }
@@ -250,6 +339,8 @@ async function bootstrap() {
     onWallSelect: (roomId, wallId, opts) => handleDirect3DWallClick(roomId, wallId, opts),
     onWallDecorMoved: (roomId, wallId, presetId, u, v) =>
       handleWallDecorDragged(roomId, wallId, presetId, u, v),
+    onFloorFurnitureMoved: (roomId, furnitureKey, u, w) =>
+      handleFloorFurnitureDragged(roomId, furnitureKey, u, w),
     onDoorToggle: (open) => {
       state.doorOpen = open;
       updateViewportButtons();
@@ -261,20 +352,27 @@ async function bootstrap() {
   });
 
   bindEvents();
+  renderNewProjectRoomRows();
 
   try {
-    const [studio, projects] = await Promise.all([api.getStudio(), api.listProjects()]);
+    const [studio, projects, rateCard] = await Promise.all([
+      api.getStudio(),
+      api.listProjects(),
+      api.getRateCard(),
+    ]);
     state.studio = studio;
     state.projects = projects;
+    state.rateCard = rateCard || [];
     document.getElementById("studioName").textContent = studio.name;
-    populateVersionSelector(projects);
+    populateProjectAndVersionSelectors(projects);
 
-    const firstVersionId = findInitialVersionId(projects);
-    if (firstVersionId) {
-      await loadVersion(firstVersionId);
+    // Load original demo project (lowest id / first seeded) by default so user sees it untouched
+    const initialVersionId = findInitialVersionId(projects);
+    if (initialVersionId) {
+      await loadVersion(initialVersionId);
     } else {
       switchView("ai-draft");
-      showToast("No projects found. Create your first flat from a discovery call.", "info");
+      showToast("No projects found. Create your first flat using '+ New Project'.", "info");
     }
   } catch (err) {
     showToast(`Failed to connect to backend API: ${err.message}`, "error");
@@ -282,26 +380,51 @@ async function bootstrap() {
 }
 
 function findInitialVersionId(projects) {
+  // Prefer seeded demo project id=1 if present, else newest project's latest version
+  const demo = projects.find((p) => p.project.id === 1);
+  if (demo && demo.versions && demo.versions.length > 0) return demo.versions[0].id;
   for (const item of projects) {
     if (item.versions && item.versions.length > 0) return item.versions[0].id;
   }
   return null;
 }
 
-function populateVersionSelector(projects, selectedId = null) {
-  const select = document.getElementById("versionSelect");
-  select.innerHTML = "";
+function populateProjectAndVersionSelectors(projects, selectedVersionId = null) {
+  const projSelect = document.getElementById("projectSelect");
+  const verSelect = document.getElementById("versionSelect");
+  projSelect.innerHTML = "";
+  verSelect.innerHTML = "";
+
+  let activeProjectEntry = null;
+  if (selectedVersionId) {
+    activeProjectEntry = projects.find((p) =>
+      (p.versions || []).some((v) => Number(v.id) === Number(selectedVersionId))
+    );
+  }
+  if (!activeProjectEntry) {
+    activeProjectEntry = projects.find((p) => p.project.id === 1) || projects[0] || null;
+  }
+
   for (const item of projects) {
-    const group = document.createElement("optgroup");
-    group.label = `${item.project.title} (${item.project.flat_type})`;
-    for (const v of item.versions) {
+    const opt = document.createElement("option");
+    opt.value = item.project.id;
+    opt.textContent = `${item.project.title} (${item.project.flat_type})`;
+    if (activeProjectEntry && item.project.id === activeProjectEntry.project.id) {
+      opt.selected = true;
+    }
+    projSelect.appendChild(opt);
+  }
+
+  if (activeProjectEntry) {
+    for (const v of activeProjectEntry.versions || []) {
       const opt = document.createElement("option");
       opt.value = v.id;
       opt.textContent = `v${v.version_number}${v.is_paid_revision ? " Paid" : ""} · ${v.status}`;
-      if (selectedId && Number(selectedId) === Number(v.id)) opt.selected = true;
-      group.appendChild(opt);
+      if (selectedVersionId && Number(selectedVersionId) === Number(v.id)) {
+        opt.selected = true;
+      }
+      verSelect.appendChild(opt);
     }
-    select.appendChild(group);
   }
 }
 
@@ -313,7 +436,7 @@ async function loadVersion(versionId, preserveRoomCode = null) {
   state.version = version;
   state.hud = hud;
 
-  document.getElementById("versionSelect").value = String(version.id);
+  populateProjectAndVersionSelectors(state.projects, version.id);
 
   let targetRoom = preserveRoomCode
     ? version.rooms.find((r) => r.room_code === preserveRoomCode)
@@ -589,8 +712,73 @@ function renderMaterialStudio() {
     return;
   }
 
-  // Category C: HALL FURNITURE / COUCHES
+  // Category C: HALL FURNITURE — Dining Table & Chairs, Accent Chair & Modular Couches
   if (state.activeCategory === "FURNITURE") {
+    const furnState = getHallFurnitureState();
+    const diningItems = getFurnitureRateItems("dining");
+    const accentItems = getFurnitureRateItems("accent_chair");
+
+    // Drag hint + Reset Floor Positions bar
+    const dragBar = document.createElement("div");
+    dragBar.className = "furn-drag-bar";
+    dragBar.innerHTML = `
+      <span class="wall-pos-caption">Drag dining set or chair on floor</span>
+      <button id="btnResetFloorFurn" type="button" class="pos-chip">Reset Layout</button>
+    `;
+    dragBar.querySelector("#btnResetFloorFurn").addEventListener("click", handleResetFloorFurniture);
+    list.appendChild(dragBar);
+
+    const dinHeading = document.createElement("div");
+    dinHeading.className = "drawer-section-label";
+    dinHeading.textContent = "Dining Table & Chairs";
+    list.appendChild(dinHeading);
+
+    for (const item of diningItems) {
+      const meta = item.material_meta || {};
+      const sel = furnState.dining_item_code === item.item_code;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `swatch-card ${sel ? "selected" : ""}`;
+      card.innerHTML = `
+        <div class="swatch-tile" style="background: linear-gradient(135deg, ${meta.hex || "#7D5636"} 56%, ${meta.accent || "#D8CFC0"} 100%);"></div>
+        <div class="swatch-body">
+          <div class="swatch-title">${item.name}</div>
+          <div class="swatch-sub">${meta.subtitle || item.description || ""}</div>
+        </div>
+        <div class="swatch-price">${formatINR(item.unit_rate, { decimals: false })}</div>
+      `;
+      card.addEventListener("click", () => handleDiningSelect(item));
+      list.appendChild(card);
+    }
+
+    const accHeading = document.createElement("div");
+    accHeading.className = "drawer-section-label";
+    accHeading.textContent = "Accent Chair";
+    list.appendChild(accHeading);
+
+    for (const item of accentItems) {
+      const meta = item.material_meta || {};
+      const sel = furnState.accent_item_code === item.item_code;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `swatch-card ${sel ? "selected" : ""}`;
+      card.innerHTML = `
+        <div class="swatch-tile" style="background: linear-gradient(135deg, ${meta.hex || "#E8E1D5"} 56%, ${meta.accent || "#6E4A2E"} 100%);"></div>
+        <div class="swatch-body">
+          <div class="swatch-title">${item.name}</div>
+          <div class="swatch-sub">${meta.subtitle || item.description || ""}</div>
+        </div>
+        <div class="swatch-price">${formatINR(item.unit_rate, { decimals: false })}</div>
+      `;
+      card.addEventListener("click", () => handleAccentChairSelect(item));
+      list.appendChild(card);
+    }
+
+    const sofaHeading = document.createElement("div");
+    sofaHeading.className = "drawer-section-label";
+    sofaHeading.textContent = "Hall Sofa & Coffee Table";
+    list.appendChild(sofaHeading);
+
     for (const preset of COUCH_PRESETS) {
       const sel = preset.id === state.activeCouchId;
       const card = document.createElement("button");
@@ -902,8 +1090,27 @@ function renderQuoteView() {
     }
   }
 
+  // Persisted MySQL FURNITURE rate-card items (Dining Set & Accent Chair — already included in backend hud.subtotal!)
+  const furnState = getHallFurnitureState();
+  for (const code of [furnState.dining_item_code, furnState.accent_item_code]) {
+    const rc = getRateItemByCode(code);
+    if (rc && toPaise(rc.unit_rate) > 0) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>Living Hall</strong></td>
+        <td>FURNITURE</td>
+        <td>${rc.name}</td>
+        <td class="mono">${rc.sac_hsn_code}</td>
+        <td class="num">1.00 LUMPSUM</td>
+        <td class="num">${formatINR(rc.unit_rate)}</td>
+        <td class="num"><strong>${formatINR(rc.unit_rate)}</strong></td>
+      `;
+      tbody.appendChild(tr);
+    }
+  }
+
   for (const [rName, cat, desc, sac, price] of [
-    ["Living Hall", "FURNITURE", `${combined.couch.name} (${combined.couch.subtitle})`, combined.couch.sacCode, combined.couch.priceInr],
+    ["Living Hall", "SEATING", `${combined.couch.name} (${combined.couch.subtitle})`, combined.couch.sacCode, combined.couch.priceInr],
     ["Showroom Lighting", "CHANDELIER", `${combined.chandelier.name} (${combined.chandelier.subtitle})`, combined.chandelier.sacCode, combined.chandelier.priceInr],
   ]) {
     const tr = document.createElement("tr");
@@ -1184,6 +1391,186 @@ async function handleResetDecorPosition() {
   await handleWallDecorUpdate(spec.wallId, cur.preset_id, { u: 0.5, v: 0.56, position: "center" });
 }
 
+async function handleDiningSelect(rateItem) {
+  const hall = getHallRoom();
+  if (!hall) return;
+  const furn = getHallFurnitureState();
+  try {
+    const res = await api.updateRoomFurniture(hall.id, {
+      dining_item_code: rateItem.item_code,
+      dining_u: furn.dining_u,
+      dining_w: furn.dining_w,
+    });
+    state.hud = res.hud;
+    hall.wall_overrides = res.room.wall_overrides;
+    const presetId = (rateItem.material_meta && rateItem.material_meta.preset_id) || "dining_none";
+    state.scene3d.applyFloorFurniture(hall.id, "dining", presetId, {
+      u: furn.dining_u,
+      w: furn.dining_w,
+    });
+    if (state.activeRoomId !== hall.id) selectRoom(hall.id);
+    renderTopBar();
+    renderMaterialStudio();
+    renderQuoteView();
+    showToast(`Dining set updated to ${rateItem.name}.`, "success");
+  } catch (err) {
+    showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
+  }
+}
+
+async function handleAccentChairSelect(rateItem) {
+  const hall = getHallRoom();
+  if (!hall) return;
+  const furn = getHallFurnitureState();
+  try {
+    const res = await api.updateRoomFurniture(hall.id, {
+      accent_item_code: rateItem.item_code,
+      accent_u: furn.accent_u,
+      accent_w: furn.accent_w,
+    });
+    state.hud = res.hud;
+    hall.wall_overrides = res.room.wall_overrides;
+    const presetId = (rateItem.material_meta && rateItem.material_meta.preset_id) || "accent_none";
+    state.scene3d.applyFloorFurniture(hall.id, "accent", presetId, {
+      u: furn.accent_u,
+      w: furn.accent_w,
+    });
+    if (state.activeRoomId !== hall.id) selectRoom(hall.id);
+    renderTopBar();
+    renderMaterialStudio();
+    renderQuoteView();
+    showToast(`Accent chair set to ${rateItem.name}.`, "success");
+  } catch (err) {
+    showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
+  }
+}
+
+async function handleFloorFurnitureDragged(roomId, furnitureKey, u, w) {
+  const room = (state.version?.rooms || []).find((r) => r.id === roomId);
+  if (!room) return;
+  const furn = getHallFurnitureState();
+  const payload =
+    furnitureKey === "dining"
+      ? { dining_item_code: furn.dining_item_code, dining_u: u, dining_w: w }
+      : { accent_item_code: furn.accent_item_code, accent_u: u, accent_w: w };
+  try {
+    const res = await api.updateRoomFurniture(room.id, payload);
+    state.hud = res.hud;
+    room.wall_overrides = res.room.wall_overrides;
+    renderTopBar();
+    showToast(`Saved ${furnitureKey === "dining" ? "dining set" : "accent chair"} floor position.`, "success");
+  } catch (err) {
+    showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
+  }
+}
+
+async function handleResetFloorFurniture() {
+  const hall = getHallRoom();
+  if (!hall) return;
+  const furn = getHallFurnitureState();
+  try {
+    const res = await api.updateRoomFurniture(hall.id, {
+      dining_item_code: furn.dining_item_code,
+      dining_u: 0.77,
+      dining_w: 0.3,
+      accent_item_code: furn.accent_item_code,
+      accent_u: 0.18,
+      accent_w: 0.76,
+    });
+    state.hud = res.hud;
+    hall.wall_overrides = res.room.wall_overrides;
+    const dItem = getRateItemByCode(furn.dining_item_code);
+    const aItem = getRateItemByCode(furn.accent_item_code);
+    state.scene3d.applyFloorFurniture(
+      hall.id,
+      "dining",
+      (dItem && dItem.material_meta && dItem.material_meta.preset_id) || "dining_4_rect",
+      { u: 0.77, w: 0.3 }
+    );
+    state.scene3d.applyFloorFurniture(
+      hall.id,
+      "accent",
+      (aItem && aItem.material_meta && aItem.material_meta.preset_id) || "accent_none",
+      { u: 0.18, w: 0.76 }
+    );
+    showToast("Floor furniture reset to default layout.", "info");
+  } catch (err) {
+    showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
+  }
+}
+
+function renderNewProjectRoomRows() {
+  const tbody = document.getElementById("npRoomsBody");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+  for (const rm of DEFAULT_NEW_PROJECT_ROOMS) {
+    const tr = document.createElement("tr");
+    tr.dataset.roomCode = rm.room_code;
+    tr.dataset.displayName = rm.display_name;
+    tr.dataset.wardrobeSqft = rm.wardrobe_sqft;
+    tr.innerHTML = `
+      <td><input type="checkbox" class="np-use" checked /></td>
+      <td><strong>${rm.display_name}</strong></td>
+      <td><input type="number" class="np-len" step="0.01" min="2" max="80" value="${rm.length_ft}" required /></td>
+      <td><input type="number" class="np-wid" step="0.01" min="2" max="80" value="${rm.width_ft}" required /></td>
+      <td><input type="number" class="np-hei" step="0.01" min="7" max="18" value="${rm.height_ft}" required /></td>
+      <td><input type="number" class="np-ded" step="0.5" min="0" max="400" value="${rm.deduction_sqft}" required /></td>
+      <td><input type="text" class="np-notes" value="${rm.site_notes}" placeholder="Beams, columns, switchboards..." /></td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+async function handleCreateManualProject(event) {
+  event.preventDefault();
+  const rows = Array.from(document.querySelectorAll("#npRoomsBody tr"));
+  const rooms = [];
+  for (const tr of rows) {
+    if (!tr.querySelector(".np-use").checked) continue;
+    rooms.push({
+      room_code: tr.dataset.roomCode,
+      display_name: tr.dataset.displayName,
+      length_ft: String(Number(tr.querySelector(".np-len").value).toFixed(2)),
+      width_ft: String(Number(tr.querySelector(".np-wid").value).toFixed(2)),
+      height_ft: String(Number(tr.querySelector(".np-hei").value).toFixed(2)),
+      wardrobe_sqft: String(Number(tr.dataset.wardrobeSqft || 40).toFixed(2)),
+      deduction_sqft: String(Number(tr.querySelector(".np-ded").value).toFixed(2)),
+      site_notes: tr.querySelector(".np-notes").value.trim() || null,
+    });
+  }
+  if (rooms.length === 0) {
+    showToast("Select at least one room to create a project.", "error");
+    return;
+  }
+
+  const btn = document.getElementById("btnSubmitNewProj");
+  btn.disabled = true;
+  try {
+    const res = await api.createManualProject({
+      title: document.getElementById("npTitle").value.trim(),
+      client_name: document.getElementById("npClientName").value.trim(),
+      flat_type: document.getElementById("npFlatType").value,
+      client_state_code: document.getElementById("npStateCode").value.trim(),
+      target_budget: String(Number(document.getElementById("npBudget").value).toFixed(2)),
+      rooms,
+    });
+
+    document.getElementById("newProjectModal").classList.add("hidden");
+    document.getElementById("newProjectForm").reset();
+    renderNewProjectRoomRows();
+
+    state.projects = await api.listProjects();
+    populateProjectAndVersionSelectors(state.projects, res.version.id);
+    await loadVersion(res.version.id);
+    switchView("showroom");
+    showToast(`Created '${res.version.project.title}' — existing projects kept intact!`, "success");
+  } catch (err) {
+    showToast(`Create project failed: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function handleCouchSelect(preset) {
   if (isLocked()) {
     showToast("409 Conflict: Version is FINAL_LOCKED. Clone v2 to modify Furniture.", "error");
@@ -1320,7 +1707,7 @@ async function handleSubmitCallDraft(event) {
     state.lastAiProvider = res.ai_provider;
     document.getElementById("callDraftForm").reset();
     state.projects = await api.listProjects();
-    populateVersionSelector(state.projects, res.version.id);
+    populateProjectAndVersionSelectors(state.projects, res.version.id);
     await loadVersion(res.version.id);
     showToast(`Draft created (${res.ai_provider}). Review flags or open Showroom.`, "success");
   } catch (err) {
@@ -1350,7 +1737,7 @@ async function handleConfirmLock() {
   try {
     const res = await api.lockVersion(state.version.id, otp, docType);
     state.projects = await api.listProjects();
-    populateVersionSelector(state.projects, state.version.id);
+    populateProjectAndVersionSelectors(state.projects, state.version.id);
     await loadVersion(state.version.id, getActiveRoom()?.room_code);
     showToast(`FINAL_LOCKED! Issued ${res.invoice.invoice_number}.`, "success");
   } catch (err) {
@@ -1369,7 +1756,7 @@ async function handleConfirmClone() {
   try {
     const newVer = await api.cloneRevision(state.version.id, fee, remarks);
     state.projects = await api.listProjects();
-    populateVersionSelector(state.projects, newVer.id);
+    populateProjectAndVersionSelectors(state.projects, newVer.id);
     await loadVersion(newVer.id, getActiveRoom()?.room_code);
     showToast(`Created editable Paid Revision v${newVer.version_number}.`, "success");
   } catch (err) {
@@ -1394,10 +1781,27 @@ function bindEvents() {
   document.getElementById("btnOpenDraftInShowroom").addEventListener("click", () => switchView("showroom"));
   document.getElementById("btnQuoteBackShowroom").addEventListener("click", () => switchView("showroom"));
 
+  document.getElementById("projectSelect").addEventListener("change", (e) => {
+    const projectId = Number(e.target.value);
+    const entry = state.projects.find((p) => Number(p.project.id) === projectId);
+    if (entry && entry.versions && entry.versions.length > 0) {
+      loadVersion(entry.versions[0].id);
+    }
+  });
+
   document.getElementById("versionSelect").addEventListener("change", (e) => {
     const id = Number(e.target.value);
     if (id) loadVersion(id);
   });
+
+  // + New Project Modal
+  const closeNewProj = () => document.getElementById("newProjectModal").classList.add("hidden");
+  document.getElementById("btnOpenNewProject").addEventListener("click", () => {
+    document.getElementById("newProjectModal").classList.remove("hidden");
+  });
+  document.getElementById("btnCloseNewProj").addEventListener("click", closeNewProj);
+  document.getElementById("btnCancelNewProj").addEventListener("click", closeNewProj);
+  document.getElementById("newProjectForm").addEventListener("submit", handleCreateManualProject);
 
   document.getElementById("btnCamCenter").addEventListener("click", () => {
     state.scene3d.focusRoomCenter();
