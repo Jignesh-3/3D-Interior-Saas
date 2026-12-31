@@ -473,12 +473,17 @@ def match_top_template_options(
         for kw in style_keywords:
             tokens.update(w.lower() for w in kw.replace(",", " ").split() if len(w) > 2)
 
+    exact_hint = (preference_hint or "").strip().upper()
     scored: list[tuple[RateCardItem, Decimal]] = []
     for idx, item in enumerate(candidates):
+        if exact_hint and item.item_code.upper() == exact_hint:
+            scored.append((item, Decimal("99.50")))
+            continue
         haystack = " ".join(
             filter(
                 None,
                 [
+                    item.item_code.lower(),
                     item.name.lower(),
                     (item.description or "").lower(),
                     str((item.material_meta or {}).get("finish_label", "")).lower(),

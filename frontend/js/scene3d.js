@@ -149,6 +149,34 @@ export const FLOOR_FURNITURE_BOUNDS = {
 };
 
 const SHARED_WALL_GAP = 0.24;
+const DOOR_CLEARANCE_M = 0.3;
+
+export const OPENING_PRESETS = [
+  { id: "sliding_3panel", kind: "window", label: "Sliding 3-Panel", subtitle: "Mumbai 3-Track Glass", width_ft: 5.5, height_ft: 4.5, sill_ft: 2.5 },
+  { id: "full_balcony", kind: "window", label: "Full-Height Balcony", subtitle: "Floor-to-Lintel Slider", width_ft: 6.0, height_ft: 7.2, sill_ft: 0.0 },
+  { id: "fixed_ventilator", kind: "window", label: "Fixed / Ventilator", subtitle: "High Daylight Transom", width_ft: 3.5, height_ft: 2.2, sill_ft: 5.8 },
+  { id: "hinged_flush", kind: "door", label: "Hinged Flush Door", subtitle: "Laminate Leaf · Brass Lever", width_ft: 3.2, height_ft: 7.0, sill_ft: 0.0 },
+  { id: "sliding_glass", kind: "door", label: "Sliding Glass Partition", subtitle: "Slim Matte-Black Frame", width_ft: 5.0, height_ft: 7.2, sill_ft: 0.0 },
+  { id: "open_archway", kind: "door", label: "Open Archway", subtitle: "Sculpted Plaster Arch", width_ft: 3.8, height_ft: 7.2, sill_ft: 0.0 },
+];
+
+export const KITCHEN_LAYOUT_PRESETS = [
+  { id: "straight", label: "Straight (1-Wall)", subtitle: "Single linear counter" },
+  { id: "parallel", label: "Parallel (Galley)", subtitle: "Dual opposing counters" },
+  { id: "l_shaped", label: "L-Shaped Modular", subtitle: "Corner return counter" },
+];
+
+export const WARDROBE_STYLE_PRESETS = [
+  { id: "hinged", label: "Hinged 2/3/4-Shutter", subtitle: "Flush panels · Brass pulls" },
+  { id: "sliding_mirror", label: "Sliding Mirror / Glass", subtitle: "Anodized track · Tinted mirror" },
+  { id: "loft_ceiling", label: "Floor-to-Ceiling + Loft", subtitle: "Full height + top storage" },
+];
+
+export const LIGHTING_MOODS = [
+  { id: "morning", label: "Morning Daylight", subtitle: "Crisp 5500K sun" },
+  { id: "golden", label: "Golden Hour", subtitle: "Warm slanted afternoon" },
+  { id: "evening_mood", label: "Warm Evening", subtitle: "3000K Cove + Chandelier" },
+];
 
 export const COUCH_PRESETS = [
   {
@@ -255,6 +283,8 @@ export class FlatWalkthroughScene {
       onWallSelect,
       onWallDecorMoved,
       onFloorFurnitureMoved,
+      onOpeningMoved,
+      onWardrobeMoved,
       onDoorToggle,
       onCeilingViewChange,
     } = {}
@@ -264,6 +294,8 @@ export class FlatWalkthroughScene {
     this.onWallSelect = onWallSelect;
     this.onWallDecorMoved = onWallDecorMoved;
     this.onFloorFurnitureMoved = onFloorFurnitureMoved;
+    this.onOpeningMoved = onOpeningMoved;
+    this.onWardrobeMoved = onWardrobeMoved;
     this.onDoorToggle = onDoorToggle;
     this.onCeilingViewChange = onCeilingViewChange;
 
@@ -315,9 +347,14 @@ export class FlatWalkthroughScene {
     this.interactiveFloorMeshes = [];
     this.interactiveDecorMeshes = [];
     this.interactiveFloorFurnitureMeshes = [];
+    this.interactiveOpeningMeshes = [];
+    this.interactiveWardrobeMeshes = [];
+    this.windowGlowMaterials = [];
     this.renderedDoorKeys = new Set();
     this.draggingDecor = null;
     this.draggingFloorFurniture = null;
+    this.draggingOpening = null;
+    this.draggingWardrobe = null;
     this.isPanning = false;
     this.keysPressed = new Set();
     this.floorStepRing = null;
@@ -332,17 +369,98 @@ export class FlatWalkthroughScene {
     this.activeCouchPreset = COUCH_PRESETS[0].id;
     this.activeChandelierId = CHANDELIER_PRESETS[0].id;
     this.activeLightingMode = "cove";
+    this.activeLightingMood = "morning";
     this.showDecor = true;
 
     this.baseTextureCache = new Map();
     this.pbrWallCache = new Map();
     this.pbrCeilingCache = new Map();
+    this.contactShadowTex = null;
     this.clock = new THREE.Clock();
 
+    this._setupRoomEnvironment();
     this._setupGlobalLighting();
     this._setupFloorStepIndicator();
     this._bindEvents();
     this._animate();
+  }
+
+  _setupRoomEnvironment() {
+    // Lightweight procedural PMREM RoomEnvironment (zero external HDRI download!)
+    // Gives realistic reflections on glass, quartz counters, brass hardware, and satin laminates.
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color("#E8E1D4");
+
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(10, 6, 10),
+        new THREE.MeshBasicMaterial({ color: "#DFD7C9", side: THREE.BackSide })
+      );
+      envScene.add(box);
+
+      const ceilingPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(6, 6),
+        new THREE.MeshBasicMaterial({ color: "#FFFDF6" })
+      );
+      ceilingPanel.rotation.x = Math.PI / 2;
+      ceilingPanel.position.y = 2.95;
+      envScene.add(ceilingPanel);
+
+      const winLight1 = new THREE.Mesh(
+        new THREE.PlaneGeometry(4.5, 2.8),
+        new THREE.MeshBasicMaterial({ color: "#FFFFFF" })
+      );
+      winLight1.position.set(0, 0.6, -4.9);
+      envScene.add(winLight1);
+
+      const warmAccent = new THREE.Mesh(
+        new THREE.PlaneGeometry(4.2, 2.4),
+        new THREE.MeshBasicMaterial({ color: "#FFE3B3" })
+      );
+      warmAccent.rotation.y = -Math.PI / 2;
+      warmAccent.position.set(4.9, 0.5, 0);
+      envScene.add(warmAccent);
+
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = envRT.texture;
+      pmrem.dispose();
+    } catch (_) {
+      // Graceful no-op on restricted WebGL contexts
+    }
+  }
+
+  _getContactShadowTexture() {
+    if (this.contactShadowTex) return this.contactShadowTex;
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+    g.addColorStop(0, "rgba(28, 22, 16, 0.42)");
+    g.addColorStop(0.55, "rgba(28, 22, 16, 0.2)");
+    g.addColorStop(1, "rgba(28, 22, 16, 0.0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    this.contactShadowTex = tex;
+    return tex;
+  }
+
+  _makeContactShadow(w, d, opacity = 0.46) {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({
+        map: this._getContactShadowTexture(),
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      })
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.008;
+    mesh.userData = { isContactShadow: true };
+    return mesh;
   }
 
   _setupFloorStepIndicator() {
@@ -362,15 +480,28 @@ export class FlatWalkthroughScene {
   }
 
   _setupGlobalLighting() {
-    this.hemiLight = new THREE.HemisphereLight(0xfffaf0, 0xd4cbb8, 1.06);
+    this.hemiLight = new THREE.HemisphereLight(0xf4f7ff, 0xd4cbb8, 0.96);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4e0, 0.65);
-    this.sunLight.position.set(7, 13, 9);
+    this.sunLight = new THREE.DirectionalLight(0xfffaf0, 1.08);
+    this.sunLight.position.set(8, 12, 7);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    this.sunLight.shadow.mapSize.width = 2048;
+    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.camera.near = 1;
+    this.sunLight.shadow.camera.far = 34;
+    this.sunLight.shadow.camera.left = -12;
+    this.sunLight.shadow.camera.right = 12;
+    this.sunLight.shadow.camera.top = 12;
+    this.sunLight.shadow.camera.bottom = -12;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.radius = 2.5;
     this.scene.add(this.sunLight);
+
+    this.fillSunLight = new THREE.DirectionalLight(0xffe9cc, 0.34);
+    this.fillSunLight.position.set(-7, 6, -6);
+    this.scene.add(this.fillSunLight);
   }
 
   _updatePointerNDC(event) {
@@ -465,6 +596,90 @@ export class FlatWalkthroughScene {
     return { x, z, u, w };
   }
 
+  /**
+   * Overlap Guard (0.3m doorway buffer):
+   * Clamps a custom window/door horizontal position along a wall so it NEVER overlaps
+   * within DOOR_CLEARANCE_M (0.30m) of an existing doorway frame on that same wall.
+   */
+  clampOpeningAlongWall(wallObj, rawX, widthM, doorClearanceM = DOOR_CLEARANCE_M) {
+    const span = wallObj.spanM;
+    const edgeMargin = 0.08;
+    const halfW = widthM / 2;
+    const minX = -span / 2 + halfW + edgeMargin;
+    const maxX = span / 2 - halfW - edgeMargin;
+
+    if (minX > maxX) {
+      return { valid: false, x: 0, u: 0.5, blockedByDoor: false, reason: "Opening is wider than this wall." };
+    }
+
+    let x = Math.max(minX, Math.min(maxX, rawX));
+
+    if (wallObj.hasDoor && wallObj.doorSpanHalfM > 0) {
+      const forbidHalf = wallObj.doorSpanHalfM + doorClearanceM;
+      const leftMax = -forbidHalf - halfW;
+      const rightMin = forbidHalf + halfW;
+      const leftValid = minX <= leftMax;
+      const rightValid = rightMin <= maxX;
+
+      if (!leftValid && !rightValid) {
+        return {
+          valid: false,
+          x: 0,
+          u: 0.5,
+          blockedByDoor: true,
+          reason: "Not enough wall clearance (0.3m buffer required around doorway).",
+        };
+      }
+
+      if (x > leftMax && x < rightMin) {
+        if (leftValid && rightValid) {
+          const distL = Math.abs(rawX - leftMax);
+          const distR = Math.abs(rawX - rightMin);
+          x = distL <= distR ? leftMax : rightMin;
+        } else if (leftValid) {
+          x = leftMax;
+        } else {
+          x = rightMin;
+        }
+      }
+    }
+
+    const u = Number(Math.max(0.05, Math.min(0.95, (x + span / 2) / span)).toFixed(4));
+    return { valid: true, x, u, blockedByDoor: false };
+  }
+
+  _snapWardrobeToWall(entry, localX, localZ, widthM, depthM) {
+    // Pick whichever bedroom wall the pointer is closest to, then snap & clamp cleanly
+    const halfL = entry.lenM / 2;
+    const halfW = entry.widM / 2;
+    const dists = [
+      { side: "east", d: Math.abs(halfL - localX) },
+      { side: "west", d: Math.abs(-halfL - localX) },
+      { side: "north", d: Math.abs(-halfW - localZ) },
+      { side: "south", d: Math.abs(halfW - localZ) },
+    ];
+    dists.sort((a, b) => a.d - b.d);
+
+    for (const cand of dists) {
+      const wallObj = Array.from(entry.walls.values()).find((w) => w.side === cand.side);
+      if (!wallObj) continue;
+      // Convert room (localX, localZ) into wallAnchor local X coordinate
+      let rawAlong = 0;
+      if (cand.side === "north") rawAlong = localX;
+      else if (cand.side === "south") rawAlong = -localX;
+      else if (cand.side === "west") rawAlong = -localZ;
+      else rawAlong = localZ;
+
+      const clamped = this.clampOpeningAlongWall(wallObj, rawAlong, widthM, 0.22);
+      if (clamped.valid) {
+        return { wallSide: cand.side, u: clamped.u, wallObj, alongX: clamped.x };
+      }
+    }
+    // Fallback to east wall centered
+    const fallbackWall = Array.from(entry.walls.values()).find((w) => w.side === "east") || entry.walls.values().next().value;
+    return { wallSide: fallbackWall ? fallbackWall.side : "east", u: 0.5, wallObj: fallbackWall, alongX: 0 };
+  }
+
   _bindEvents() {
     const dom = this.renderer.domElement;
 
@@ -523,6 +738,44 @@ export class FlatWalkthroughScene {
           }
         }
 
+        // 1b. Check Custom Wall Opening Drag (Windows & Doors horizontally along wall)
+        if (this.interactiveOpeningMeshes.length > 0) {
+          const openHits = this.raycaster.intersectObjects(this.interactiveOpeningMeshes, false);
+          if (openHits.length > 0 && openHits[0].distance < 10.5) {
+            const { roomId, wallId, openingId } = openHits[0].object.userData;
+            const entry = this.roomEntries.get(roomId);
+            const wallObj = entry && entry.walls.get(wallId);
+            const opRecord = wallObj && wallObj.openings && wallObj.openings.find((o) => o.id === openingId);
+            if (opRecord && opRecord.holder) {
+              this.isDragging = false;
+              this.isPanning = false;
+              this.dragMoved = false;
+              const plane = this._buildWallDragPlane(wallObj.wallAnchor);
+              const hitWorld = new THREE.Vector3();
+              let offsetX = 0;
+              if (this.raycaster.ray.intersectPlane(plane, hitWorld)) {
+                const localHit = wallObj.wallAnchor.worldToLocal(hitWorld.clone());
+                offsetX = opRecord.holder.position.x - localHit.x;
+              }
+              this.draggingOpening = {
+                roomId,
+                wallId,
+                openingId,
+                wallObj,
+                opRecord,
+                plane,
+                offsetX,
+                moved: false,
+              };
+              if (opRecord.dragOutline) opRecord.dragOutline.visible = true;
+              dom.style.cursor = "grabbing";
+              this.highlightWall(roomId, wallId);
+              if (this.onWallSelect) this.onWallSelect(roomId, wallId, { silent: true });
+              return;
+            }
+          }
+        }
+
         // 2. Check Floor Furniture Drag (Dining Set & Accent Chair)
         if (this.interactiveFloorFurnitureMeshes.length > 0) {
           const furnHits = this.raycaster.intersectObjects(
@@ -563,6 +816,30 @@ export class FlatWalkthroughScene {
             }
           }
         }
+
+        // 3. Check Resizable Bedroom Wardrobe Drag (snap cleanly to any bedroom wall)
+        if (this.interactiveWardrobeMeshes.length > 0) {
+          const wardHits = this.raycaster.intersectObjects(this.interactiveWardrobeMeshes, false);
+          if (wardHits.length > 0 && wardHits[0].distance < 10.5) {
+            const { roomId } = wardHits[0].object.userData;
+            const entry = this.roomEntries.get(roomId);
+            if (entry && entry.wardrobeState) {
+              this.isDragging = false;
+              this.isPanning = false;
+              this.dragMoved = false;
+              const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+              this.draggingWardrobe = {
+                roomId,
+                entry,
+                plane: floorPlane,
+                moved: false,
+              };
+              if (entry.wardrobeState.dragOutline) entry.wardrobeState.dragOutline.visible = true;
+              dom.style.cursor = "grabbing";
+              return;
+            }
+          }
+        }
       }
 
       this.isDragging = true;
@@ -591,6 +868,50 @@ export class FlatWalkthroughScene {
           wallObj.decorU = clamped.u;
           wallObj.decorV = clamped.v;
           this.draggingDecor.moved = true;
+        }
+        return;
+      }
+
+      // Active horizontal drag of a custom Window / Door opening along its wall (with 0.3m door clearance!)
+      if (this.draggingOpening) {
+        this._updatePointerNDC(e);
+        this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+        const hitWorld = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.draggingOpening.plane, hitWorld)) {
+          const { wallObj, opRecord, offsetX } = this.draggingOpening;
+          const localHit = wallObj.wallAnchor.worldToLocal(hitWorld.clone());
+          const clamped = this.clampOpeningAlongWall(wallObj, localHit.x + offsetX, opRecord.widthM);
+          if (clamped.valid) {
+            opRecord.holder.position.x = clamped.x;
+            opRecord.u = clamped.u;
+            this.draggingOpening.moved = true;
+          }
+        }
+        return;
+      }
+
+      // Active click-and-drag of Bedroom Wardrobe snapping to closest wall
+      if (this.draggingWardrobe) {
+        this._updatePointerNDC(e);
+        this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+        const hitWorld = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.draggingWardrobe.plane, hitWorld)) {
+          const { roomId, entry } = this.draggingWardrobe;
+          const cfg = entry.wardrobeState.config;
+          const widthM = Math.min(entry.lenM - 0.5, Math.max(0.9, Number(cfg.width_ft) * FT_TO_M));
+          const depthM = Math.max(0.45, Number(cfg.depth_ft) * FT_TO_M);
+          const localX = hitWorld.x - entry.center.x;
+          const localZ = hitWorld.z - entry.center.z;
+          const snapped = this._snapWardrobeToWall(entry, localX, localZ, widthM, depthM);
+          if (
+            snapped.wallSide !== cfg.wall_side ||
+            Math.abs(snapped.u - Number(cfg.u ?? 0.5)) > 0.005
+          ) {
+            cfg.wall_side = snapped.wallSide;
+            cfg.u = snapped.u;
+            this.applyWardrobePlanner(roomId, cfg, { showDragOutline: true });
+            this.draggingWardrobe.moved = true;
+          }
         }
         return;
       }
@@ -632,7 +953,9 @@ export class FlatWalkthroughScene {
       if (!this.isDragging) {
         const draggables = [
           ...this.interactiveDecorMeshes,
+          ...this.interactiveOpeningMeshes,
           ...this.interactiveFloorFurnitureMeshes,
+          ...this.interactiveWardrobeMeshes,
         ];
         if (draggables.length > 0 && this._updatePointerNDC(e)) {
           this.raycaster.setFromCamera(this.pointerNDC, this.camera);
@@ -673,6 +996,31 @@ export class FlatWalkthroughScene {
         dom.style.cursor = "";
         if (moved && this.onWallDecorMoved) {
           this.onWallDecorMoved(roomId, wallId, wallObj.decorPreset, wallObj.decorU, wallObj.decorV);
+        }
+        return;
+      }
+
+      if (this.draggingOpening) {
+        const { roomId, openingId, opRecord, moved } = this.draggingOpening;
+        if (opRecord.dragOutline) opRecord.dragOutline.visible = false;
+        this.draggingOpening = null;
+        dom.style.cursor = "";
+        if (moved && this.onOpeningMoved) {
+          this.onOpeningMoved(roomId, openingId, opRecord.u);
+        }
+        return;
+      }
+
+      if (this.draggingWardrobe) {
+        const { roomId, entry, moved } = this.draggingWardrobe;
+        if (entry.wardrobeState && entry.wardrobeState.dragOutline) {
+          entry.wardrobeState.dragOutline.visible = false;
+        }
+        this.draggingWardrobe = null;
+        dom.style.cursor = "";
+        if (moved && this.onWardrobeMoved && entry.wardrobeState) {
+          const cfg = entry.wardrobeState.config;
+          this.onWardrobeMoved(roomId, cfg.wall_side, cfg.u);
         }
         return;
       }
@@ -1753,9 +2101,14 @@ export class FlatWalkthroughScene {
     this.interactiveFloorMeshes = [];
     this.interactiveDecorMeshes = [];
     this.interactiveFloorFurnitureMeshes = [];
+    this.interactiveOpeningMeshes = [];
+    this.interactiveWardrobeMeshes = [];
+    this.windowGlowMaterials = [];
     this.renderedDoorKeys.clear();
     this.draggingDecor = null;
     this.draggingFloorFurniture = null;
+    this.draggingOpening = null;
+    this.draggingWardrobe = null;
     this.doorPivot = null;
 
     const centers = this._computeLayoutCenters(rooms);
@@ -1804,7 +2157,7 @@ export class FlatWalkthroughScene {
       const wallsMap = new Map();
       this._buildIndependentRoomWalls(roomGroup, room, lenM, widM, heiM, baseWallMeta, wallsMap);
 
-      // 3. Laminate Carpentry + Interactive Main Entry Door
+      // 3. Laminate Carpentry + Interactive Main Entry Door + Modular Kitchen / Resizable Wardrobe Groups
       const lamMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color("#FFFFFF"),
         map: this._getSurfaceTexture(lamMeta, 1, 1),
@@ -1812,6 +2165,12 @@ export class FlatWalkthroughScene {
         metalness: lamMeta.metalness ?? 0.05,
       });
       this._buildRoomCarpentry(roomGroup, room.room_code, lenM, widM, heiM, lamMat);
+
+      const kitchenGroup = room.room_code === "KITCHEN" ? new THREE.Group() : null;
+      if (kitchenGroup) roomGroup.add(kitchenGroup);
+      const isBedroom = room.room_code === "MASTER_BEDROOM" || room.room_code.includes("BEDROOM");
+      const wardrobeGroup = isBedroom ? new THREE.Group() : null;
+      if (wardrobeGroup) roomGroup.add(wardrobeGroup);
 
       // 4. Hall Modular Couch Group + Draggable Dining Set & Accent Chair
       let couchGroup = null;
@@ -1886,6 +2245,9 @@ export class FlatWalkthroughScene {
         chandelierGroup,
         lightingGroup,
         lamMat,
+        kitchenGroup,
+        wardrobeGroup,
+        wardrobeState: null,
         couchGroup,
         floorFurniture,
         decorGroup,
@@ -1926,9 +2288,34 @@ export class FlatWalkthroughScene {
           w: typeof furnCfg.accent_w === "number" ? furnCfg.accent_w : 0.76,
         });
       }
+
+      // Apply persisted 3D Room Planner state (custom openings, modular kitchen, resizable wardrobe)
+      const plannerCfg = overrides._planner || {};
+      if (Array.isArray(plannerCfg.openings) && plannerCfg.openings.length > 0) {
+        this.applyRoomOpenings(room.id, plannerCfg.openings);
+      }
+      if (kitchenGroup) {
+        this.applyKitchenPlanner(room.id, plannerCfg.kitchen || {
+          layout: "l_shaped",
+          counter_length_ft: Math.max(5.5, Math.min(Number(room.length_ft) - 1.2, 8.5)),
+          return_leg_ft: Math.max(3.5, Math.min(Number(room.width_ft) - 2.0, 5.5)),
+          include_loft: true,
+        });
+      }
+      if (wardrobeGroup) {
+        this.applyWardrobePlanner(room.id, plannerCfg.wardrobe || {
+          wall_side: "east",
+          u: 0.5,
+          width_ft: Math.min(7.5, Math.max(4.5, Number(room.width_ft) - 3.0)),
+          height_ft: Math.min(8.2, Math.max(6.5, Number(room.height_ft) - 1.0)),
+          depth_ft: 2.0,
+          door_style: "hinged",
+        });
+      }
     }
 
     this.setLightingMode(this.activeLightingMode);
+    this.setLightingMood(this.activeLightingMood);
     this.focusRoom(activeRoomId || (rooms[0] && rooms[0].id), true);
     if (this.selectedWallId && this.activeRoomId) {
       this.highlightWall(this.activeRoomId, this.selectedWallId);
@@ -2103,9 +2490,10 @@ export class FlatWalkthroughScene {
       highlightMesh.add(topBar, botBar, leftBar, rightBar);
       wallAnchor.add(highlightMesh);
 
-      // Dedicated Flush-Mounted Wall Decor Container (+Z inward offset prevents Z-fighting)
+      // Dedicated Flush-Mounted Wall Decor & Custom Openings Containers
       const decorMountGroup = new THREE.Group();
-      wallAnchor.add(decorMountGroup);
+      const openingsGroup = new THREE.Group();
+      wallAnchor.add(decorMountGroup, openingsGroup);
 
       wallsMap.set(wallId, {
         wallId,
@@ -2113,11 +2501,15 @@ export class FlatWalkthroughScene {
         side,
         spanM: span,
         heightM: H,
+        hasDoor: openDoor,
+        doorSpanHalfM: openDoor ? doorW / 2 : 0,
         segments,
         wallAnchor,
         highlightMesh,
         highlightMat: borderMat,
         decorMountGroup,
+        openingsGroup,
+        openings: [],
         decorHolder: null,
         decorDragOutline: null,
         decorPreset: "none",
@@ -2604,37 +2996,13 @@ export class FlatWalkthroughScene {
       tvPanel.position.set(0, 1.44, -W / 2 + 0.07);
       group.add(tvPanel);
     } else if (roomCode === "KITCHEN") {
-      const cabLen = Math.max(1.3, L * 0.78);
-      const lower = new THREE.Mesh(new THREE.BoxGeometry(cabLen, 0.82, 0.6), lamMat);
-      lower.position.set(0, 0.41, -W / 2 + 0.34);
-      const granite = new THREE.Mesh(new THREE.BoxGeometry(cabLen + 0.04, 0.04, 0.64), stoneMat);
-      granite.position.set(0, 0.84, -W / 2 + 0.35);
-      const upper = new THREE.Mesh(new THREE.BoxGeometry(cabLen, 0.78, 0.36), lamMat);
-      upper.position.set(0, 1.94, -W / 2 + 0.22);
-      for (let i = -1; i <= 1; i++) {
-        const h1 = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.015, 0.02), brassMat);
-        h1.position.set(i * (cabLen * 0.28), 0.72, -W / 2 + 0.65);
-        group.add(h1);
-      }
-      group.add(lower, granite, upper);
-    } else if (roomCode === "MASTER_BEDROOM") {
-      const wardW = Math.min(2.25, W * 0.66);
-      const wardH = Math.min(2.45, H - 0.24);
-      const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(0.58, wardH, wardW), lamMat);
-      wardrobe.position.set(L / 2 - 0.34, wardH / 2, 0);
-      const seam = new THREE.Mesh(
-        new THREE.BoxGeometry(0.01, wardH - 0.06, 0.014),
-        new THREE.MeshStandardMaterial({ color: "#2D312E", roughness: 0.4 })
-      );
-      seam.position.set(L / 2 - 0.635, wardH / 2, 0);
-      for (const dz of [-0.06, 0.06]) {
-        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.88, 0.02), brassMat);
-        handle.position.set(L / 2 - 0.645, 1.18, dz);
-        group.add(handle);
-      }
+      // Built dynamically by `applyKitchenPlanner(...)` (Straight / Parallel / L-Shaped Modular)
+    } else if (roomCode === "MASTER_BEDROOM" || roomCode.includes("BEDROOM")) {
+      // Wardrobe built dynamically by `applyWardrobePlanner(...)`; keep headboard fixed to bed wall
       const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.92, 1.12, 0.08), lamMat);
       headboard.position.set(-0.28, 0.56, W / 2 - 0.1);
-      group.add(wardrobe, seam, headboard);
+      headboard.castShadow = true;
+      group.add(headboard);
     } else {
       const vanW = Math.min(1.06, L * 0.54);
       const vanity = new THREE.Mesh(new THREE.BoxGeometry(vanW, 0.48, 0.46), lamMat);
@@ -2801,6 +3169,20 @@ export class FlatWalkthroughScene {
     );
     tray.position.set(tableX + 0.17, 0.402, tableZ - 0.03);
     group.add(book, tray);
+
+    // Soft architectural contact shadows under sofa & coffee table + real shadow casting
+    const sofaShadow = this._makeContactShadow(sofaW + 0.35, depth + 0.32, 0.44);
+    sofaShadow.position.set(sofaX, 0.015, sofaZ);
+    const tableShadow = this._makeContactShadow(1.25, 0.78, 0.36);
+    tableShadow.position.set(tableX, 0.016, tableZ);
+    group.add(sofaShadow, tableShadow);
+
+    group.traverse((obj) => {
+      if (obj.isMesh && !obj.userData.isContactShadow && obj !== rug) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
   }
 
   _furnitureCodeToPreset(itemCode) {
@@ -3068,13 +3450,712 @@ export class FlatWalkthroughScene {
       holder.rotation.y = 0.55;
     }
 
+    // Soft contact shadow under dining set / accent chair + real shadow casting
+    const furnShadow = this._makeContactShadow(bounds.halfX * 2.1, bounds.halfZ * 2.1, 0.4);
+    holder.add(furnShadow);
+
     // Tag all child meshes for direct floor click-and-drag raycasting
     holder.traverse((obj) => {
-      if (obj.isMesh && !obj.userData.isDragOutline) {
+      if (obj.isMesh && !obj.userData.isDragOutline && !obj.userData.isContactShadow) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
         obj.userData = { ...obj.userData, isFloorFurniture: true, roomId, furnitureKey };
       }
     });
     this._rebuildInteractiveFloorFurnitureList();
+  }
+
+  // =========================================================================
+  // 1. CUSTOM WINDOW & DOOR PLACEMENT ON ANY WALL (0.3m DOOR CLEARANCE GUARD)
+  // =========================================================================
+  _rebuildInteractiveOpeningsList() {
+    this.interactiveOpeningMeshes = [];
+    this.windowGlowMaterials = [];
+    for (const entry of this.roomEntries.values()) {
+      for (const wall of entry.walls.values()) {
+        for (const op of wall.openings || []) {
+          if (!op.holder) continue;
+          op.holder.traverse((obj) => {
+            if (obj.isMesh && obj.userData.isWindowDaylight) {
+              this.windowGlowMaterials.push(obj.material);
+            }
+            if (obj.isMesh && !obj.userData.isDragOutline) {
+              this.interactiveOpeningMeshes.push(obj);
+            }
+          });
+        }
+      }
+    }
+    this._syncWindowDaylightGlow();
+  }
+
+  _syncWindowDaylightGlow() {
+    const mood = this.activeLightingMood;
+    const isEve = mood === "evening_mood" || this.activeLightingMode === "evening";
+    const col = isEve ? "#2C3546" : mood === "golden" ? "#FFE4B3" : "#EFF7FF";
+    const em = isEve ? "#1A2233" : mood === "golden" ? "#FFC978" : "#DCEEFF";
+    const ei = isEve ? 0.25 : mood === "golden" ? 0.72 : 0.65;
+    for (const mat of this.windowGlowMaterials) {
+      mat.color.set(col);
+      if (mat.emissive) {
+        mat.emissive.set(em);
+        mat.emissiveIntensity = ei;
+      }
+    }
+  }
+
+  applyRoomOpenings(roomId, openingsList = []) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry) return;
+
+    // Clear existing custom openings across this room's walls
+    for (const wall of entry.walls.values()) {
+      while (wall.openingsGroup.children.length > 0) {
+        wall.openingsGroup.remove(wall.openingsGroup.children[0]);
+      }
+      wall.openings = [];
+    }
+
+    const frameBronzeMat = new THREE.MeshStandardMaterial({
+      color: "#2C2B29",
+      roughness: 0.34,
+      metalness: 0.65,
+    });
+    const woodDoorFrameMat = new THREE.MeshStandardMaterial({
+      color: "#6A4A2E",
+      roughness: 0.44,
+    });
+    const plasterArchMat = new THREE.MeshStandardMaterial({
+      color: "#EDE7DC",
+      roughness: 0.78,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: "#B48D57",
+      roughness: 0.26,
+      metalness: 0.82,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: "#DCEAF0",
+      roughness: 0.06,
+      metalness: 0.08,
+      reflectivity: 0.92,
+      transparent: true,
+      opacity: 0.42,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    });
+
+    for (const rawOp of openingsList || []) {
+      const wall = entry.walls.get(rawOp.wall_id);
+      if (!wall) continue;
+
+      const isDoor = rawOp.kind === "door";
+      const widthM = Math.min(wall.spanM - 0.28, Math.max(0.45, Number(rawOp.width_ft || 4.5) * FT_TO_M));
+      const maxH = wall.heightM - 0.14;
+      const heightM = Math.min(maxH, Math.max(0.45, Number(rawOp.height_ft || 4.5) * FT_TO_M));
+      const sillM = isDoor
+        ? 0
+        : Math.max(0, Math.min(wall.heightM - heightM - 0.1, Number(rawOp.sill_ft ?? 2.5) * FT_TO_M));
+
+      const rawX = ((typeof rawOp.u === "number" ? rawOp.u : 0.5) - 0.5) * wall.spanM;
+      const clamped = this.clampOpeningAlongWall(wall, rawX, widthM, DOOR_CLEARANCE_M);
+      if (!clamped.valid) continue; // Strict overlap guard — never render across a doorway!
+
+      const holder = new THREE.Group();
+      const centerY = sillM + heightM / 2;
+      holder.position.set(clamped.x, centerY, 0.014);
+      wall.openingsGroup.add(holder);
+
+      // Aged-bronze drag outline (visible only while dragging horizontally along wall)
+      const outlineMat = new THREE.MeshBasicMaterial({
+        color: "#9E7B4F",
+        transparent: true,
+        opacity: 0.85,
+      });
+      const dragOutline = new THREE.Group();
+      dragOutline.visible = false;
+      const ow = widthM + 0.08;
+      const oh = heightM + 0.08;
+      const ob = 0.02;
+      const oTop = new THREE.Mesh(new THREE.BoxGeometry(ow, ob, 0.012), outlineMat);
+      oTop.position.set(0, oh / 2, 0.075);
+      const oBot = oTop.clone();
+      oBot.position.y = -oh / 2;
+      const oLeft = new THREE.Mesh(new THREE.BoxGeometry(ob, oh, 0.012), outlineMat);
+      oLeft.position.set(-ow / 2, 0, 0.075);
+      const oRight = oLeft.clone();
+      oRight.position.x = ow / 2;
+      for (const seg of [oTop, oBot, oLeft, oRight]) {
+        seg.userData = { isDragOutline: true };
+        dragOutline.add(seg);
+      }
+      holder.add(dragOutline);
+
+      const frameDepth = 0.11;
+      const barT = 0.055;
+      const preset = rawOp.preset || (isDoor ? "hinged_flush" : "sliding_3panel");
+
+      if (!isDoor) {
+        // Exterior daylight recessed glow backing plane (tracks Morning / Golden / Evening mood!)
+        const daylightMat = new THREE.MeshStandardMaterial({
+          color: "#EFF7FF",
+          emissive: new THREE.Color("#DCEEFF"),
+          emissiveIntensity: 0.65,
+          roughness: 0.25,
+        });
+        const backing = new THREE.Mesh(
+          new THREE.PlaneGeometry(Math.max(0.2, widthM - barT * 1.4), Math.max(0.2, heightM - barT * 1.4)),
+          daylightMat
+        );
+        backing.position.set(0, 0, 0.008);
+        backing.userData = { isWindowDaylight: true };
+        holder.add(backing);
+
+        // Recessed perimeter frame casing (4 sides for genuine architectural depth)
+        const topF = new THREE.Mesh(new THREE.BoxGeometry(widthM, barT, frameDepth), frameBronzeMat);
+        topF.position.set(0, heightM / 2 - barT / 2, frameDepth / 2 - 0.01);
+        const botF = new THREE.Mesh(new THREE.BoxGeometry(widthM + 0.06, barT * 1.15, frameDepth + 0.05), frameBronzeMat);
+        botF.position.set(0, -heightM / 2 + barT / 2, frameDepth / 2 + 0.015); // marble/aluminium sill ledge
+        const leftF = new THREE.Mesh(new THREE.BoxGeometry(barT, heightM, frameDepth), frameBronzeMat);
+        leftF.position.set(-widthM / 2 + barT / 2, 0, frameDepth / 2 - 0.01);
+        const rightF = leftF.clone();
+        rightF.position.x = widthM / 2 - barT / 2;
+        holder.add(topF, botF, leftF, rightF);
+
+        // Reflective physical glass plane
+        const pane = new THREE.Mesh(
+          new THREE.PlaneGeometry(Math.max(0.2, widthM - barT * 2), Math.max(0.2, heightM - barT * 2)),
+          glassMat
+        );
+        pane.position.set(0, 0, 0.042);
+        holder.add(pane);
+
+        if (preset === "sliding_3panel") {
+          // Mumbai 3-track sliding mullions (2 vertical dividers + slim handle pulls)
+          for (const frac of [-1 / 6, 1 / 6]) {
+            const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.032, heightM - barT * 2, 0.05), frameBronzeMat);
+            mullion.position.set(frac * widthM, 0, 0.045);
+            holder.add(mullion);
+          }
+          const lockHandle = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.14, 0.025), brassMat);
+          lockHandle.position.set(-widthM * 0.16 + 0.035, -0.05, 0.072);
+          holder.add(lockHandle);
+        } else if (preset === "full_balcony") {
+          // Full-height sliding French balcony (center interlock stile + subtle framed side drapes inside opening width)
+          const centerMullion = new THREE.Mesh(new THREE.BoxGeometry(0.038, heightM - barT * 2, 0.055), frameBronzeMat);
+          centerMullion.position.set(0, 0, 0.046);
+          const pull = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.24, 0.03), brassMat);
+          pull.position.set(0.045, -0.1, 0.078);
+          holder.add(centerMullion, pull);
+
+          // Sheer side curtains STRICTLY inside opening width (never bleeding into any doorway!)
+          const sheerMat = new THREE.MeshStandardMaterial({
+            color: "#FAF6EE",
+            roughness: 0.92,
+            transparent: true,
+            opacity: 0.7,
+            side: THREE.DoubleSide,
+          });
+          const drapeW = Math.min(0.24, widthM * 0.16);
+          for (const side of [-1, 1]) {
+            const drape = new THREE.Mesh(new THREE.BoxGeometry(drapeW, heightM - 0.06, 0.045), sheerMat);
+            drape.position.set(side * (widthM / 2 - drapeW / 2 - 0.02), 0, 0.085);
+            holder.add(drape);
+          }
+        } else {
+          // Fixed Corner / Ventilator (horizontal glass louver ribs)
+          const ribs = Math.max(2, Math.round(heightM / 0.24));
+          for (let i = 1; i < ribs; i++) {
+            const ry = -heightM / 2 + (i / ribs) * heightM;
+            const rib = new THREE.Mesh(new THREE.BoxGeometry(widthM - barT * 2, 0.018, 0.04), frameBronzeMat);
+            rib.position.set(0, ry, 0.045);
+            holder.add(rib);
+          }
+        }
+      } else {
+        // Custom Door Presets (`hinged_flush`, `sliding_glass`, `open_archway`)
+        const jambMat = preset === "open_archway" ? plasterArchMat : preset === "sliding_glass" ? frameBronzeMat : woodDoorFrameMat;
+        const jW = preset === "open_archway" ? 0.08 : 0.062;
+        const topF = new THREE.Mesh(new THREE.BoxGeometry(widthM, jW, frameDepth), jambMat);
+        topF.position.set(0, heightM / 2 - jW / 2, frameDepth / 2 - 0.01);
+        const leftF = new THREE.Mesh(new THREE.BoxGeometry(jW, heightM, frameDepth), jambMat);
+        leftF.position.set(-widthM / 2 + jW / 2, 0, frameDepth / 2 - 0.01);
+        const rightF = leftF.clone();
+        rightF.position.x = widthM / 2 - jW / 2;
+        holder.add(topF, leftF, rightF);
+
+        if (preset === "hinged_flush") {
+          const leaf = new THREE.Mesh(
+            new THREE.BoxGeometry(widthM - jW * 2, heightM - jW, 0.045),
+            entry.lamMat
+          );
+          leaf.position.set(0, -jW / 2, 0.036);
+          leaf.castShadow = true;
+          const lever = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.02, 0.035), brassMat);
+          lever.position.set(widthM / 2 - jW - 0.12, -heightM / 2 + 1.0, 0.072);
+          holder.add(leaf, lever);
+        } else if (preset === "sliding_glass") {
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(widthM + 0.18, 0.045, 0.06), frameBronzeMat);
+          rail.position.set(0, heightM / 2 + 0.02, 0.065);
+          const backShadow = new THREE.Mesh(
+            new THREE.PlaneGeometry(widthM - jW * 2, heightM - jW),
+            new THREE.MeshStandardMaterial({ color: "#3A3733", roughness: 0.9 })
+          );
+          backShadow.position.set(0, -jW / 2, 0.01);
+          const glassLeaf = new THREE.Mesh(
+            new THREE.BoxGeometry(widthM - jW * 2, heightM - jW, 0.022),
+            glassMat
+          );
+          glassLeaf.position.set(0, -jW / 2, 0.048);
+          const midBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, heightM - jW, 0.034), frameBronzeMat);
+          midBar.position.set(0, -jW / 2, 0.05);
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.36, 0.03), brassMat);
+          handle.position.set(0.06, -heightM / 2 + 1.05, 0.072);
+          holder.add(rail, backShadow, glassLeaf, midBar, handle);
+        } else {
+          // Open Archway (sculpted arch recess)
+          const recess = new THREE.Mesh(
+            new THREE.PlaneGeometry(widthM - jW * 2, heightM - jW),
+            new THREE.MeshStandardMaterial({ color: "#2D2A27", roughness: 0.95 })
+          );
+          recess.position.set(0, -jW / 2, 0.012);
+          const archRim = new THREE.Mesh(
+            new THREE.TorusGeometry((widthM - jW * 2) / 2, jW * 0.55, 10, 24, Math.PI),
+            plasterArchMat
+          );
+          archRim.position.set(0, heightM / 2 - (widthM - jW * 2) / 2 - jW * 0.5, 0.045);
+          holder.add(recess, archRim);
+        }
+      }
+
+      // Generous invisible hit catcher for effortless horizontal drag on wall
+      const hitPlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(widthM, heightM),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+      );
+      hitPlane.position.set(0, 0, 0.092);
+      holder.add(hitPlane);
+
+      holder.traverse((obj) => {
+        if (obj.isMesh && !obj.userData.isDragOutline) {
+          obj.userData = {
+            ...obj.userData,
+            isCustomOpening: true,
+            roomId,
+            wallId: wall.wallId,
+            openingId: rawOp.id,
+          };
+        }
+      });
+
+      wall.openings.push({
+        id: rawOp.id,
+        holder,
+        dragOutline,
+        widthM,
+        heightM,
+        u: clamped.u,
+      });
+    }
+
+    this._rebuildInteractiveOpeningsList();
+  }
+
+  // =========================================================================
+  // 2. MODULAR L-SHAPED / PARALLEL / STRAIGHT KITCHEN PLANNER
+  // =========================================================================
+  applyKitchenPlanner(roomId, kitchenCfg = {}) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !entry.kitchenGroup) return;
+
+    const grp = entry.kitchenGroup;
+    while (grp.children.length > 0) grp.remove(grp.children[0]);
+
+    const { lenM: L, widM: W, heiM: H, lamMat } = entry;
+    const layout = kitchenCfg.layout || "l_shaped";
+    const includeLoft = kitchenCfg.include_loft !== false;
+
+    const maxMainM = Math.max(1.2, L - 0.16);
+    const mainLenM = Math.min(maxMainM, Math.max(1.2, Number(kitchenCfg.counter_length_ft || 8.0) * FT_TO_M));
+    const maxRetM = layout === "parallel" ? Math.max(1.2, L - 0.35) : Math.max(0.9, W - 0.85);
+    const retLenM = Math.min(maxRetM, Math.max(0.9, Number(kitchenCfg.return_leg_ft || 5.5) * FT_TO_M));
+
+    const depth = 0.6;
+    const baseH = 0.84;
+    const wallCabY = 1.54;
+    const wallCabH = 0.72;
+    const loftH = Math.max(0.26, H - (wallCabY + wallCabH) - 0.08);
+
+    const quartzMat = new THREE.MeshStandardMaterial({
+      color: "#FFFFFF",
+      map: this._getSurfaceTexture({ hex: "#F2EFE8", accent: "#CFC5B4", pattern: "marble" }, 2, 1),
+      roughness: 0.15,
+      metalness: 0.08,
+    });
+    const darkPlinthMat = new THREE.MeshStandardMaterial({ color: "#272624", roughness: 0.55 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: "#BFC4C8", roughness: 0.22, metalness: 0.85 });
+    const blackGlassMat = new THREE.MeshStandardMaterial({ color: "#15171A", roughness: 0.1, metalness: 0.35 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: "#A48052", roughness: 0.28, metalness: 0.78 });
+    const backsplashMat = new THREE.MeshStandardMaterial({
+      map: this._getSurfaceTexture({ pattern: "backsplash" }, 3, 1),
+      roughness: 0.22,
+      metalness: 0.06,
+    });
+    const ledMat = new THREE.MeshBasicMaterial({ color: "#FFE3A6", transparent: true, opacity: 0.78 });
+
+    // Helper: build a clean modular counter run aligned along X in local runGroup
+    const buildCounterRun = (runLen, { withHob = false, withSink = false, withUpper = true, withChimney = false } = {}) => {
+      const run = new THREE.Group();
+      // Recessed dark toe-kick plinth + contact shadow
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(runLen - 0.04, 0.1, depth - 0.08), darkPlinthMat);
+      plinth.position.set(0, 0.05, -0.02);
+      const shadow = this._makeContactShadow(runLen + 0.14, depth + 0.25, 0.42);
+      shadow.position.set(0, 0.009, 0.04);
+      run.add(plinth, shadow);
+
+      // Base cabinet body using room's live LAMINATE material
+      const baseBody = new THREE.Mesh(new THREE.BoxGeometry(runLen, baseH - 0.1, depth), lamMat);
+      baseBody.position.set(0, 0.1 + (baseH - 0.1) / 2, 0);
+      baseBody.castShadow = true;
+      baseBody.receiveShadow = true;
+      run.add(baseBody);
+
+      // Flush shutter seams & brushed brass handles
+      const numDoors = Math.max(2, Math.round(runLen / 0.56));
+      const doorW = runLen / numDoors;
+      for (let i = 0; i < numDoors; i++) {
+        const cx = -runLen / 2 + (i + 0.5) * doorW;
+        if (i > 0) {
+          const seam = new THREE.Mesh(new THREE.BoxGeometry(0.008, baseH - 0.12, 0.012), darkPlinthMat);
+          seam.position.set(-runLen / 2 + i * doorW, 0.47, depth / 2 + 0.002);
+          run.add(seam);
+        }
+        const pull = new THREE.Mesh(new THREE.BoxGeometry(Math.min(0.18, doorW * 0.42), 0.016, 0.022), brassMat);
+        pull.position.set(cx, baseH - 0.1, depth / 2 + 0.014);
+        run.add(pull);
+      }
+
+      // Quartz countertop with subtle front overhang
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(runLen + 0.03, 0.04, depth + 0.04), quartzMat);
+      counter.position.set(0, baseH + 0.02, 0.015);
+      counter.castShadow = true;
+      counter.receiveShadow = true;
+      run.add(counter);
+
+      // Tiled backsplash + warm under-cabinet LED strip
+      const splash = new THREE.Mesh(new THREE.PlaneGeometry(runLen, 0.68), backsplashMat);
+      splash.position.set(0, baseH + 0.38, -depth / 2 + 0.012);
+      run.add(splash);
+
+      // Recessed Stainless Sink + Gooseneck Tap
+      if (withSink) {
+        const sinkX = withHob ? -runLen * 0.27 : 0;
+        const sinkRim = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.012, 0.42), steelMat);
+        sinkRim.position.set(sinkX, baseH + 0.045, 0.01);
+        const sinkBasin = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.016, 0.34), darkPlinthMat);
+        sinkBasin.position.set(sinkX, baseH + 0.044, 0.01);
+        const tapStem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.26, 10), steelMat);
+        tapStem.position.set(sinkX, baseH + 0.17, -0.18);
+        const tapArc = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.011, 8, 14, Math.PI), steelMat);
+        tapArc.rotation.y = Math.PI / 2;
+        tapArc.position.set(sinkX, baseH + 0.3, -0.105);
+        run.add(sinkRim, sinkBasin, tapStem, tapArc);
+      }
+
+      // Flush Black Glass 3-Burner Hob + Chimney Hood
+      const hobX = withSink ? runLen * 0.24 : 0;
+      if (withHob) {
+        const hobGlass = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.018, 0.48), blackGlassMat);
+        hobGlass.position.set(hobX, baseH + 0.049, 0.02);
+        run.add(hobGlass);
+        for (const [bx, bz, r] of [
+          [-0.2, 0.04, 0.068],
+          [0.0, -0.07, 0.052],
+          [0.2, 0.04, 0.068],
+        ]) {
+          const burner = new THREE.Mesh(new THREE.TorusGeometry(r, 0.008, 8, 16), darkPlinthMat);
+          burner.rotation.x = Math.PI / 2;
+          burner.position.set(hobX + bx, baseH + 0.064, 0.02 + bz);
+          run.add(burner);
+        }
+      }
+
+      if (withChimney && withHob) {
+        const hoodW = 0.76;
+        const hoodBase = new THREE.Mesh(new THREE.BoxGeometry(hoodW, 0.08, 0.46), blackGlassMat);
+        hoodBase.position.set(hobX, wallCabY + 0.08, -0.06);
+        const hoodSlope = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.38, 0.28, 4), steelMat);
+        hoodSlope.rotation.y = Math.PI / 4;
+        hoodSlope.position.set(hobX, wallCabY + 0.26, -0.1);
+        const ductH = Math.max(0.25, H - (wallCabY + 0.4));
+        const duct = new THREE.Mesh(new THREE.BoxGeometry(0.24, ductH, 0.22), steelMat);
+        duct.position.set(hobX, wallCabY + 0.4 + ductH / 2, -0.16);
+        run.add(hoodBase, hoodSlope, duct);
+      }
+
+      // Upper Wall Cabinets + Optional Ceiling Loft Storage
+      if (withUpper) {
+        const upperD = 0.36;
+        const led = new THREE.Mesh(new THREE.BoxGeometry(runLen - 0.1, 0.018, 0.03), ledMat);
+        led.position.set(0, wallCabY - 0.01, -depth / 2 + upperD * 0.65);
+        run.add(led);
+
+        if (withChimney && withHob) {
+          // Split upper cabinets neatly around chimney hood
+          const leftW = Math.max(0, hobX - 0.42 - -runLen / 2);
+          const rightW = Math.max(0, runLen / 2 - (hobX + 0.42));
+          if (leftW > 0.28) {
+            const uL = new THREE.Mesh(new THREE.BoxGeometry(leftW, wallCabH, upperD), lamMat);
+            uL.position.set(-runLen / 2 + leftW / 2, wallCabY + wallCabH / 2, -depth / 2 + upperD / 2);
+            uL.castShadow = true;
+            run.add(uL);
+          }
+          if (rightW > 0.28) {
+            const uR = new THREE.Mesh(new THREE.BoxGeometry(rightW, wallCabH, upperD), lamMat);
+            uR.position.set(runLen / 2 - rightW / 2, wallCabY + wallCabH / 2, -depth / 2 + upperD / 2);
+            uR.castShadow = true;
+            run.add(uR);
+          }
+        } else {
+          const upper = new THREE.Mesh(new THREE.BoxGeometry(runLen, wallCabH, upperD), lamMat);
+          upper.position.set(0, wallCabY + wallCabH / 2, -depth / 2 + upperD / 2);
+          upper.castShadow = true;
+          run.add(upper);
+        }
+
+        if (includeLoft && loftH > 0.18) {
+          const loft = new THREE.Mesh(new THREE.BoxGeometry(runLen, loftH, upperD + 0.04), lamMat);
+          loft.position.set(0, wallCabY + wallCabH + 0.02 + loftH / 2, -depth / 2 + (upperD + 0.04) / 2);
+          const gapLine = new THREE.Mesh(new THREE.BoxGeometry(runLen, 0.016, upperD + 0.05), darkPlinthMat);
+          gapLine.position.set(0, wallCabY + wallCabH + 0.01, -depth / 2 + (upperD + 0.04) / 2);
+          run.add(loft, gapLine);
+        }
+      }
+
+      return run;
+    };
+
+    // Primary North Wall Counter (aligned cleanly from West corner so East doorway stays 100% unobstructed!)
+    const mainStartX = -L / 2 + 0.06 + mainLenM / 2;
+    const northRun = buildCounterRun(mainLenM, {
+      withHob: true,
+      withSink: layout === "straight",
+      withUpper: true,
+      withChimney: true,
+    });
+    northRun.position.set(mainStartX, 0, -W / 2 + depth / 2 + 0.05);
+    grp.add(northRun);
+
+    if (layout === "l_shaped") {
+      // Perpendicular West Return Leg starting right behind North counter (with recessed sink!)
+      const legActual = Math.min(retLenM, Math.max(0.85, W - depth - 0.18));
+      const westRun = buildCounterRun(legActual, {
+        withHob: false,
+        withSink: true,
+        withUpper: true,
+        withChimney: false,
+      });
+      westRun.rotation.y = Math.PI / 2;
+      westRun.position.set(-L / 2 + depth / 2 + 0.05, 0, -W / 2 + 0.05 + depth + legActual / 2);
+      grp.add(westRun);
+    } else if (layout === "parallel") {
+      // Opposing South Galley Counter (with recessed sink!)
+      const southLen = Math.min(retLenM, maxMainM);
+      const southRun = buildCounterRun(southLen, {
+        withHob: false,
+        withSink: true,
+        withUpper: true,
+        withChimney: false,
+      });
+      southRun.rotation.y = Math.PI;
+      southRun.position.set(-L / 2 + 0.06 + southLen / 2, 0, W / 2 - depth / 2 - 0.05);
+      grp.add(southRun);
+    }
+  }
+
+  // =========================================================================
+  // 3. RESIZABLE & WALL-SNAPPABLE BEDROOM WARDROBE BUILDER
+  // =========================================================================
+  _rebuildInteractiveWardrobeList() {
+    this.interactiveWardrobeMeshes = [];
+    for (const entry of this.roomEntries.values()) {
+      if (!entry.wardrobeGroup) continue;
+      entry.wardrobeGroup.traverse((obj) => {
+        if (obj.isMesh && !obj.userData.isDragOutline && !obj.userData.isContactShadow) {
+          this.interactiveWardrobeMeshes.push(obj);
+        }
+      });
+    }
+  }
+
+  applyWardrobePlanner(roomId, wardrobeCfg = {}, { showDragOutline = false } = {}) {
+    const entry = this.roomEntries.get(roomId);
+    if (!entry || !entry.wardrobeGroup) return;
+
+    const grp = entry.wardrobeGroup;
+    while (grp.children.length > 0) grp.remove(grp.children[0]);
+
+    const { lenM: L, widM: W, heiM: H, lamMat } = entry;
+    const cfg = {
+      wall_side: wardrobeCfg.wall_side || "east",
+      u: typeof wardrobeCfg.u === "number" ? wardrobeCfg.u : 0.5,
+      width_ft: Number(wardrobeCfg.width_ft || 7.0),
+      height_ft: Number(wardrobeCfg.height_ft || 8.0),
+      depth_ft: Number(wardrobeCfg.depth_ft || 2.0),
+      door_style: wardrobeCfg.door_style || "hinged",
+    };
+
+    const targetWall =
+      Array.from(entry.walls.values()).find((w) => w.side === cfg.wall_side) ||
+      Array.from(entry.walls.values()).find((w) => w.side === "east") ||
+      entry.walls.values().next().value;
+    if (!targetWall) return;
+
+    const maxSpan = Math.max(0.95, targetWall.spanM - 0.24);
+    const wM = Math.min(maxSpan, Math.max(0.9, cfg.width_ft * FT_TO_M));
+    const hM =
+      cfg.door_style === "loft_ceiling"
+        ? Math.max(1.85, H - 0.14)
+        : Math.min(H - 0.14, Math.max(1.8, cfg.height_ft * FT_TO_M));
+    const dM = Math.min(0.8, Math.max(0.45, cfg.depth_ft * FT_TO_M));
+
+    // Clamp cleanly along snapped wall respecting 0.22m doorway buffer
+    const rawAlong = (cfg.u - 0.5) * targetWall.spanM;
+    const clamped = this.clampOpeningAlongWall(targetWall, rawAlong, wM, 0.22);
+    const alongX = clamped.valid ? clamped.x : 0;
+    cfg.u = clamped.valid ? clamped.u : 0.5;
+
+    const holder = new THREE.Group();
+    const inset = 0.05 + dM / 2;
+    if (targetWall.side === "east") {
+      holder.position.set(L / 2 - inset, 0, alongX);
+      holder.rotation.y = -Math.PI / 2;
+    } else if (targetWall.side === "west") {
+      holder.position.set(-L / 2 + inset, 0, -alongX);
+      holder.rotation.y = Math.PI / 2;
+    } else if (targetWall.side === "north") {
+      holder.position.set(alongX, 0, -W / 2 + inset);
+      holder.rotation.y = 0;
+    } else {
+      holder.position.set(-alongX, 0, W / 2 - inset);
+      holder.rotation.y = Math.PI;
+    }
+    grp.add(holder);
+
+    // Subtle aged-bronze floor drag outline (shown while dragging to snap against walls)
+    const outlineMat = new THREE.MeshBasicMaterial({ color: "#9E7B4F", transparent: true, opacity: 0.8 });
+    const dragOutline = new THREE.Group();
+    dragOutline.visible = showDragOutline;
+    const ow = wM + 0.1;
+    const od = dM + 0.1;
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(ow, 0.015, 0.025), outlineMat);
+    b1.position.set(0, 0.02, od / 2);
+    const b2 = b1.clone();
+    b2.position.z = -od / 2;
+    const b3 = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.015, od), outlineMat);
+    b3.position.set(-ow / 2, 0.02, 0);
+    const b4 = b3.clone();
+    b4.position.x = ow / 2;
+    for (const seg of [b1, b2, b3, b4]) {
+      seg.userData = { isDragOutline: true };
+      dragOutline.add(seg);
+    }
+    holder.add(dragOutline);
+
+    // Contact shadow + carcass box
+    const shadow = this._makeContactShadow(wM + 0.22, dM + 0.3, 0.45);
+    shadow.position.set(0, 0.009, 0.06);
+    holder.add(shadow);
+
+    const carcass = new THREE.Mesh(new THREE.BoxGeometry(wM, hM, dM), lamMat);
+    carcass.position.set(0, hM / 2, 0);
+    carcass.castShadow = true;
+    carcass.receiveShadow = true;
+    holder.add(carcass);
+
+    const seamMat = new THREE.MeshStandardMaterial({ color: "#272928", roughness: 0.42 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: "#B48D57", roughness: 0.26, metalness: 0.82 });
+    const frameMat = new THREE.MeshStandardMaterial({ color: "#3D3833", roughness: 0.3, metalness: 0.72 });
+    const mirrorMat = new THREE.MeshPhysicalMaterial({
+      color: "#DCE3E6",
+      roughness: 0.05,
+      metalness: 0.92,
+      reflectivity: 1.0,
+      clearcoat: 1.0,
+    });
+
+    const frontZ = dM / 2 + 0.006;
+
+    if (cfg.door_style === "sliding_mirror") {
+      const panels = cfg.width_ft >= 7.5 ? 3 : 2;
+      const pW = (wM - 0.04) / panels;
+      // Top & bottom anodized sliding tracks
+      const trackTop = new THREE.Mesh(new THREE.BoxGeometry(wM, 0.036, 0.03), frameMat);
+      trackTop.position.set(0, hM - 0.018, frontZ);
+      const trackBot = trackTop.clone();
+      trackBot.position.y = 0.018;
+      holder.add(trackTop, trackBot);
+
+      for (let i = 0; i < panels; i++) {
+        const cx = -wM / 2 + 0.02 + (i + 0.5) * pW;
+        const zOff = frontZ + (i % 2 === 0 ? 0.004 : 0.016);
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(pW - 0.01, hM - 0.06, 0.016), frameMat);
+        frame.position.set(cx, hM / 2, zOff);
+        const mirror = new THREE.Mesh(new THREE.PlaneGeometry(pW - 0.065, hM - 0.12), mirrorMat);
+        mirror.position.set(cx, hM / 2, zOff + 0.01);
+        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.55, 0.018), brassMat);
+        grip.position.set(cx + (i % 2 === 0 ? pW * 0.42 : -pW * 0.42), 1.15, zOff + 0.014);
+        holder.add(frame, mirror, grip);
+      }
+    } else {
+      // Hinged 2/3/4-Shutter OR Floor-to-Ceiling with Top Loft
+      const doors = cfg.width_ft <= 4.5 ? 2 : cfg.width_ft <= 7.2 ? 3 : 4;
+      const mainH = cfg.door_style === "loft_ceiling" ? Math.min(2.12, hM - 0.45) : hM;
+      const loftH = cfg.door_style === "loft_ceiling" ? Math.max(0.32, hM - mainH) : 0;
+      const dW = wM / doors;
+
+      for (let i = 1; i < doors; i++) {
+        const sx = -wM / 2 + i * dW;
+        const seam = new THREE.Mesh(new THREE.BoxGeometry(0.01, hM - 0.04, 0.012), seamMat);
+        seam.position.set(sx, hM / 2, frontZ);
+        holder.add(seam);
+      }
+
+      // Long architectural vertical brass handles
+      for (let i = 0; i < doors; i++) {
+        const cx = -wM / 2 + (i + 0.5) * dW;
+        const sideShift = i % 2 === 0 ? dW * 0.36 : -dW * 0.36;
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.78, 0.024), brassMat);
+        handle.position.set(cx + sideShift, Math.min(1.18, mainH * 0.55), frontZ + 0.012);
+        holder.add(handle);
+      }
+
+      if (loftH > 0.25) {
+        // Horizontal reveal separating main shutters from overhead loft storage
+        const hSeam = new THREE.Mesh(new THREE.BoxGeometry(wM, 0.022, 0.016), seamMat);
+        hSeam.position.set(0, mainH, frontZ + 0.002);
+        holder.add(hSeam);
+        for (let i = 0; i < doors; i++) {
+          const cx = -wM / 2 + (i + 0.5) * dW;
+          const loftPull = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.022), brassMat);
+          loftPull.position.set(cx, mainH + 0.1, frontZ + 0.012);
+          holder.add(loftPull);
+        }
+      }
+    }
+
+    holder.traverse((obj) => {
+      if (obj.isMesh && !obj.userData.isDragOutline && !obj.userData.isContactShadow) {
+        obj.userData = { ...obj.userData, isWardrobe: true, roomId };
+      }
+    });
+
+    entry.wardrobeState = {
+      config: cfg,
+      holder,
+      dragOutline,
+    };
+    this._rebuildInteractiveWardrobeList();
   }
 
   setShowDecor(visible) {
@@ -3161,37 +4242,8 @@ export class FlatWalkthroughScene {
       lampShade.position.set(lampX, 1.58, lampZ);
       decorGroup.add(lampBase, lampPole, lampShade);
       accentGlowMeshes.push({ emissiveMat: shadeMat, dayIntensity: 0.22, eveningIntensity: 1.25 });
-
-      const winW = Math.min(1.35, W * 0.36);
-      const winZ = W * 0.26;
-      const winX = -L / 2 + 0.055;
-      const windowGlass = new THREE.Mesh(
-        new THREE.PlaneGeometry(winW, H * 0.68),
-        new THREE.MeshStandardMaterial({
-          color: "#E8EFF2",
-          emissive: new THREE.Color("#FFF7E6"),
-          emissiveIntensity: 0.35,
-          roughness: 0.12,
-        })
-      );
-      windowGlass.position.set(winX, H * 0.54, winZ);
-      windowGlass.rotation.y = Math.PI / 2;
-      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, winW + 0.35, 10), brassMat);
-      rod.rotation.x = Math.PI / 2;
-      rod.position.set(winX + 0.08, H - 0.18, winZ);
-      const sheerMat = new THREE.MeshStandardMaterial({
-        color: "#FAF6EE",
-        roughness: 0.92,
-        transparent: true,
-        opacity: 0.78,
-        side: THREE.DoubleSide,
-      });
-      decorGroup.add(windowGlass, rod);
-      for (const side of [-1, 1]) {
-        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.06, H - 0.24, 0.3), sheerMat);
-        panel.position.set(winX + 0.08, (H - 0.24) / 2 + 0.03, winZ + side * (winW / 2 + 0.02));
-        decorGroup.add(panel);
-      }
+      // Bug Fix 0: Removed stray overlapping window/curtain on Hall's West Kitchen doorway wall!
+      // Custom windows & doors can now be placed cleanly on any wall with a 0.3m door-clearance guard.
     } else if (roomCode === "MASTER_BEDROOM") {
       const bedX = -0.28;
       const bedZ = W / 2 - 1.1;
@@ -3215,7 +4267,13 @@ export class FlatWalkthroughScene {
         new THREE.MeshStandardMaterial({ color: "#9E7B4F", roughness: 0.88 })
       );
       runner.position.set(bedX, 0.405, bedZ - 0.72);
-      decorGroup.add(bedBase, mattress, duvet, runner);
+      const bedShadow = this._makeContactShadow(2.05, 2.3, 0.48);
+      bedShadow.position.set(bedX, 0.009, bedZ);
+      [bedBase, mattress, duvet, runner].forEach((m) => {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      });
+      decorGroup.add(bedShadow, bedBase, mattress, duvet, runner);
 
       const pillowWhite = new THREE.MeshStandardMaterial({ color: "#FAF8F4", roughness: 0.9 });
       const pillowAccent = new THREE.MeshStandardMaterial({ color: "#9E7B4F", roughness: 0.88 });
@@ -3248,34 +4306,8 @@ export class FlatWalkthroughScene {
         }
       }
     } else if (roomCode === "KITCHEN") {
-      const cabLen = Math.max(1.3, L * 0.78);
-      const backsplash = new THREE.Mesh(
-        new THREE.PlaneGeometry(cabLen, 0.7),
-        new THREE.MeshStandardMaterial({
-          map: this._getSurfaceTexture({ pattern: "backsplash" }, 3, 1),
-          roughness: 0.22,
-          metalness: 0.06,
-        })
-      );
-      backsplash.position.set(0, 1.21, -W / 2 + 0.055);
-      const stripMat = new THREE.MeshBasicMaterial({ color: "#FFE3A6", transparent: true, opacity: 0.72 });
-      const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(cabLen - 0.08, 0.02, 0.04), stripMat);
-      ledStrip.position.set(0, 1.54, -W / 2 + 0.22);
-      accentGlowMeshes.push({ mat: stripMat, dayOpacity: 0.65, eveningOpacity: 1.0 });
-
-      const kettle = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.2, 16), blackMat);
-      kettle.position.set(-cabLen * 0.3, 0.96, -W / 2 + 0.34);
-      const jar1 = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.055, 0.15, 14),
-        new THREE.MeshStandardMaterial({ color: "#EAE3D5", roughness: 0.4 })
-      );
-      jar1.position.set(cabLen * 0.24, 0.935, -W / 2 + 0.25);
-      const board = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.025, 0.22),
-        new THREE.MeshStandardMaterial({ color: "#9A6C44", roughness: 0.6 })
-      );
-      board.position.set(0.05, 0.875, -W / 2 + 0.42);
-      decorGroup.add(backsplash, ledStrip, kettle, jar1, board);
+      // Modular kitchen backsplash, sink, hob, chimney & under-cabinet LED are built dynamically
+      // by `applyKitchenPlanner(...)` so Straight / Parallel / L-Shaped layouts stay 100% aligned.
     } else if (roomCode === "WASHROOM") {
       const vanX = -L * 0.16;
       const mirrorHaloMat = new THREE.MeshBasicMaterial({ color: "#FFE7B8", transparent: true, opacity: 0.72 });
@@ -3602,35 +4634,95 @@ export class FlatWalkthroughScene {
     }
   }
 
+  /**
+   * Real-Time Architectural Lighting Moods:
+   *  - `morning`      : Crisp morning daylight streaming through windows (5500K sun)
+   *  - `golden`       : Warm slanted late-afternoon golden-hour shafts (3800K sun)
+   *  - `evening_mood` : Cozy 3000K night interior (cove LEDs + chandelier + wall sconces)
+   */
+  setLightingMood(moodId) {
+    this.activeLightingMood = moodId || "morning";
+    if (this.activeLightingMood === "evening_mood") {
+      this.sunLight.position.set(4, 9, 5);
+      this.sunLight.color.set("#8CA8D4");
+      this.sunLight.intensity = 0.12;
+      this.fillSunLight.intensity = 0.05;
+      this.setLightingMode("evening");
+    } else if (this.activeLightingMood === "golden") {
+      this.scene.background.set("#E9D9C3");
+      this.scene.fog.color.set("#E9D9C3");
+      this.hemiLight.color.set("#FFE8C6");
+      this.hemiLight.groundColor.set("#BEA789");
+      this.hemiLight.intensity = 0.78;
+      this.sunLight.position.set(-10, 6.2, 8.5);
+      this.sunLight.color.set("#FFC982");
+      this.sunLight.intensity = 1.38;
+      this.fillSunLight.color.set("#FFD6A3");
+      this.fillSunLight.intensity = 0.36;
+      this.renderer.toneMappingExposure = 1.07;
+      const mode = this.activeLightingMode === "evening" ? "cove" : this.activeLightingMode;
+      this.activeLightingMode = mode;
+      for (const entry of this.roomEntries.values()) {
+        this._buildChandelier(entry, this.activeChandelierId, mode);
+        this._rebuildRoomLighting(entry, mode);
+      }
+    } else {
+      // Morning Daylight
+      this.scene.background.set("#EAE6DE");
+      this.scene.fog.color.set("#EAE6DE");
+      this.hemiLight.color.set("#F2F7FF");
+      this.hemiLight.groundColor.set("#D6CEC0");
+      this.hemiLight.intensity = 0.96;
+      this.sunLight.position.set(8, 12.5, 7);
+      this.sunLight.color.set("#FFFDF7");
+      this.sunLight.intensity = 1.15;
+      this.fillSunLight.color.set("#EEF5FF");
+      this.fillSunLight.intensity = 0.32;
+      this.renderer.toneMappingExposure = 1.09;
+      const mode = this.activeLightingMode === "evening" ? "cove" : this.activeLightingMode;
+      this.activeLightingMode = mode;
+      for (const entry of this.roomEntries.values()) {
+        this._buildChandelier(entry, this.activeChandelierId, mode);
+        this._rebuildRoomLighting(entry, mode);
+      }
+    }
+    this._syncWindowDaylightGlow();
+  }
+
   setLightingMode(modeId) {
     this.activeLightingMode = modeId;
     if (modeId === "evening") {
+      this.activeLightingMood = "evening_mood";
       this.scene.background.set("#22211F");
       this.scene.fog.color.set("#22211F");
       this.hemiLight.intensity = 0.26;
       this.hemiLight.color.set("#D9B68C");
-      this.sunLight.intensity = 0.1;
-      this.renderer.toneMappingExposure = 1.03;
+      this.sunLight.intensity = 0.12;
+      this.fillSunLight.intensity = 0.05;
+      this.renderer.toneMappingExposure = 1.04;
     } else if (modeId === "spotlights") {
       this.scene.background.set("#ECEAE5");
       this.scene.fog.color.set("#ECEAE5");
       this.hemiLight.intensity = 0.88;
       this.hemiLight.color.set("#F7FAFF");
-      this.sunLight.intensity = 0.52;
-      this.renderer.toneMappingExposure = 1.06;
+      this.sunLight.intensity = 0.92;
+      this.fillSunLight.intensity = 0.28;
+      this.renderer.toneMappingExposure = 1.07;
     } else if (modeId === "pendant") {
       this.scene.background.set("#E5DFD3");
       this.scene.fog.color.set("#E5DFD3");
       this.hemiLight.intensity = 0.8;
       this.hemiLight.color.set("#FFF5E4");
-      this.sunLight.intensity = 0.42;
+      this.sunLight.intensity = 0.78;
+      this.fillSunLight.intensity = 0.25;
       this.renderer.toneMappingExposure = 1.08;
     } else {
       this.scene.background.set("#EAE4D8");
       this.scene.fog.color.set("#EAE4D8");
-      this.hemiLight.intensity = 1.05;
-      this.hemiLight.color.set("#FFFAF0");
-      this.sunLight.intensity = 0.62;
+      this.hemiLight.intensity = 0.96;
+      this.hemiLight.color.set("#F5F8FF");
+      this.sunLight.intensity = 1.08;
+      this.fillSunLight.intensity = 0.32;
       this.renderer.toneMappingExposure = 1.08;
     }
 
@@ -3638,6 +4730,7 @@ export class FlatWalkthroughScene {
       this._buildChandelier(entry, this.activeChandelierId, modeId);
       this._rebuildRoomLighting(entry, modeId);
     }
+    this._syncWindowDaylightGlow();
   }
 
   _rebuildRoomLighting(entry, modeId) {
@@ -3768,8 +4861,14 @@ export class FlatWalkthroughScene {
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.elapsedTime;
 
-    // Smooth WASD / Arrow keyboard walking at eye height (paused while dragging decor or floor furniture)
-    if (!this.draggingDecor && !this.draggingFloorFurniture && this.keysPressed.size > 0) {
+    // Smooth WASD / Arrow keyboard walking at eye height (paused while dragging any 3D element)
+    if (
+      !this.draggingDecor &&
+      !this.draggingFloorFurniture &&
+      !this.draggingOpening &&
+      !this.draggingWardrobe &&
+      this.keysPressed.size > 0
+    ) {
       let forwardInput = 0;
       let strafeInput = 0;
       if (this.keysPressed.has("w") || this.keysPressed.has("arrowup")) forwardInput += 1;

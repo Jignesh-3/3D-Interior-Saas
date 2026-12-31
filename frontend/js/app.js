@@ -10,15 +10,19 @@
  *   4. Quote & Lock (Editorial BOQ/GST Schedule with per-wall line items, Version History & OTP Lock)
  */
 
-import { APIError, api } from "./api.js?v=8";
+import { APIError, api } from "./api.js?v=10";
 import {
   CHANDELIER_PRESETS,
   COUCH_PRESETS,
   FlatWalkthroughScene,
+  KITCHEN_LAYOUT_PRESETS,
   LIGHTING_MODES,
+  LIGHTING_MOODS,
+  OPENING_PRESETS,
   WALL_DECOR_PRESETS,
+  WARDROBE_STYLE_PRESETS,
   getRoomWallSpecs,
-} from "./scene3d.js?v=8";
+} from "./scene3d.js?v=10";
 
 const DEFAULT_NEW_PROJECT_ROOMS = [
   {
@@ -86,11 +90,14 @@ const state = {
   activeCouchId: COUCH_PRESETS[0].id,
   activeChandelierId: CHANDELIER_PRESETS[0].id,
   activeLightingMode: "cove",
+  activeLightingMood: "morning",
   showDecor: true,
   doorOpen: false,
   lookingAtCeiling: false,
   drawerCollapsed: false,
   lastAiProvider: null,
+  lastVisionAnalysis: null,
+  visionFiles: [],
   scene3d: null,
 };
 
@@ -277,6 +284,46 @@ function getRateItemByCode(code) {
   return (state.rateCard || []).find((i) => i.item_code === code) || null;
 }
 
+function getRoomPlannerState(room) {
+  const planner = (room && room.wall_overrides && room.wall_overrides._planner) || {};
+  const lenFt = room ? Number(room.length_ft) : 10;
+  const widFt = room ? Number(room.width_ft) : 8;
+  const heiFt = room ? Number(room.height_ft) : 9.5;
+  return {
+    openings: Array.isArray(planner.openings) ? planner.openings.map((o) => ({ ...o })) : [],
+    kitchen: planner.kitchen
+      ? {
+          layout: planner.kitchen.layout || "l_shaped",
+          counter_length_ft: Number(planner.kitchen.counter_length_ft || 8.0),
+          return_leg_ft: Number(planner.kitchen.return_leg_ft ?? 5.5),
+          include_loft: planner.kitchen.include_loft !== false,
+        }
+      : {
+          layout: "l_shaped",
+          counter_length_ft: Number(Math.max(5.5, Math.min(lenFt - 1.2, 8.5)).toFixed(2)),
+          return_leg_ft: Number(Math.max(3.5, Math.min(widFt - 2.0, 5.5)).toFixed(2)),
+          include_loft: true,
+        },
+    wardrobe: planner.wardrobe
+      ? {
+          wall_side: planner.wardrobe.wall_side || "east",
+          u: typeof planner.wardrobe.u === "number" ? planner.wardrobe.u : 0.5,
+          width_ft: Number(planner.wardrobe.width_ft || 7.0),
+          height_ft: Number(planner.wardrobe.height_ft || 8.0),
+          depth_ft: Number(planner.wardrobe.depth_ft || 2.0),
+          door_style: planner.wardrobe.door_style || "hinged",
+        }
+      : {
+          wall_side: "east",
+          u: 0.5,
+          width_ft: Number(Math.min(7.5, Math.max(4.5, widFt - 3.0)).toFixed(2)),
+          height_ft: Number(Math.min(8.2, Math.max(6.5, heiFt - 1.0)).toFixed(2)),
+          depth_ft: 2.0,
+          door_style: "hinged",
+        },
+  };
+}
+
 function isLocked() {
   return Boolean(state.version && state.version.status === "FINAL_LOCKED");
 }
@@ -341,6 +388,10 @@ async function bootstrap() {
       handleWallDecorDragged(roomId, wallId, presetId, u, v),
     onFloorFurnitureMoved: (roomId, furnitureKey, u, w) =>
       handleFloorFurnitureDragged(roomId, furnitureKey, u, w),
+    onOpeningMoved: (roomId, openingId, newU) =>
+      handleOpeningDragged(roomId, openingId, newU),
+    onWardrobeMoved: (roomId, wallSide, newU) =>
+      handleWardrobeDragged(roomId, wallSide, newU),
     onDoorToggle: (open) => {
       state.doorOpen = open;
       updateViewportButtons();
@@ -458,6 +509,7 @@ async function loadVersion(versionId, preserveRoomCode = null) {
   state.scene3d.activeCouchPreset = state.activeCouchId;
   state.scene3d.activeChandelierId = state.activeChandelierId;
   state.scene3d.activeLightingMode = state.activeLightingMode;
+  state.scene3d.activeLightingMood = state.activeLightingMood;
   state.scene3d.showDecor = state.showDecor;
   state.scene3d.selectedWallId = state.selectedWallId;
   state.scene3d.buildFlat(version.rooms, state.activeRoomId);
@@ -626,8 +678,16 @@ function renderMaterialStudio() {
   list.innerHTML = "";
   if (!room) return;
 
+  const isKitchen = room.room_code === "KITCHEN";
+  const isBedroom = room.room_code === "MASTER_BEDROOM" || room.room_code.includes("BEDROOM");
   document.getElementById("drawerRoomHeading").textContent =
-    state.activeCategory === "FURNITURE" ? "Living Hall Seating" : room.display_name;
+    state.activeCategory === "FURNITURE"
+      ? isKitchen
+        ? "Modular Kitchen"
+        : isBedroom
+          ? "Bedroom Wardrobe"
+          : "Living Hall Seating"
+      : room.display_name;
   document.getElementById("drawerRoomDims").textContent =
     `${Number(room.length_ft)} × ${Number(room.width_ft)} ft`;
 
@@ -712,8 +772,20 @@ function renderMaterialStudio() {
     return;
   }
 
-  // Category C: HALL FURNITURE — Dining Table & Chairs, Accent Chair & Modular Couches
+  // Category C: CONTEXTUAL ROOM PLANNER & FURNITURE
+  // - Kitchen -> Modular Kitchen Builder (Straight / Parallel / L-Shaped) + Cabinet Finishes
+  // - Bedrooms -> Resizable & Wall-Snappable Wardrobe Builder + Wardrobe Finishes
+  // - Living Hall / Other -> Dining Set, Accent Chair & Modular Sofa
   if (state.activeCategory === "FURNITURE") {
+    if (isKitchen) {
+      renderKitchenPlannerPanel(room, list);
+      return;
+    }
+    if (isBedroom) {
+      renderWardrobePlannerPanel(room, list);
+      return;
+    }
+
     const furnState = getHallFurnitureState();
     const diningItems = getFurnitureRateItems("dining");
     const accentItems = getFurnitureRateItems("accent_chair");
@@ -842,6 +914,344 @@ function renderMaterialStudio() {
     card.addEventListener("click", () => handleSwatchClick(opt));
     list.appendChild(card);
   }
+
+  // Custom Window & Door Placement Panel directly inside the Walls tab!
+  if (state.activeCategory === "WALL") {
+    renderWallOpeningsPanel(room, list);
+  }
+}
+
+function renderWallOpeningsPanel(room, list) {
+  const specs = getRoomWallSpecs(room);
+  const targetSpec = getSelectedWallSpec(room) || specs[0];
+  if (!targetSpec) return;
+
+  const planner = getRoomPlannerState(room);
+  const wallOpenings = planner.openings.filter((o) => o.wall_id === targetSpec.wallId);
+
+  const panel = document.createElement("div");
+  panel.className = "planner-panel";
+  panel.innerHTML = `
+    <div class="planner-panel-head">
+      <span class="planner-panel-title">Windows &amp; Doors · ${targetSpec.label}</span>
+      <span class="mono muted-sm">${wallOpenings.length} placed</span>
+    </div>
+    <div class="muted-sm" style="font-size: 11px;">Add openings below, resize with sliders, or drag horizontally in 3D (auto 0.3m door clearance).</div>
+    <div class="planner-add-grid" id="openingAddGrid"></div>
+    <div id="openingItemsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+  `;
+
+  const addGrid = panel.querySelector("#openingAddGrid");
+  for (const preset of OPENING_PRESETS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "planner-add-btn";
+    btn.innerHTML = `<strong>+ ${preset.kind === "window" ? "Window" : "Door"}</strong><div class="muted-sm" style="font-size:10px;">${preset.label}</div>`;
+    btn.addEventListener("click", () => handleAddWallOpening(room, targetSpec, preset));
+    addGrid.appendChild(btn);
+  }
+
+  const itemsList = panel.querySelector("#openingItemsList");
+  for (const op of wallOpenings) {
+    const presetMeta = OPENING_PRESETS.find((p) => p.id === op.preset);
+    const card = document.createElement("div");
+    card.className = "opening-item-card";
+    const isWindow = op.kind === "window";
+    card.innerHTML = `
+      <div class="opening-item-head">
+        <span>${presetMeta ? presetMeta.label : op.preset}</span>
+        <button type="button" class="btn-link" data-rm-op="${op.id}">Remove</button>
+      </div>
+      <div class="planner-slider-row">
+        <div class="planner-slider-top"><span>Width</span><strong class="op-w-val">${Number(op.width_ft).toFixed(1)} ft</strong></div>
+        <input type="range" class="op-w-slider" min="1.5" max="${Math.min(12, Math.max(3, targetSpec.widthFt - 1.0)).toFixed(1)}" step="0.25" value="${Number(op.width_ft)}" />
+      </div>
+      <div class="planner-slider-row">
+        <div class="planner-slider-top"><span>Height</span><strong class="op-h-val">${Number(op.height_ft).toFixed(1)} ft</strong></div>
+        <input type="range" class="op-h-slider" min="1.5" max="${Math.min(9.2, Number(room.height_ft) - 0.5).toFixed(1)}" step="0.25" value="${Number(op.height_ft)}" />
+      </div>
+      ${
+        isWindow
+          ? `<div class="planner-slider-row">
+               <div class="planner-slider-top"><span>Sill Height</span><strong class="op-s-val">${Number(op.sill_ft).toFixed(1)} ft</strong></div>
+               <input type="range" class="op-s-slider" min="0" max="6.0" step="0.25" value="${Number(op.sill_ft)}" />
+             </div>`
+          : ""
+      }
+    `;
+
+    card.querySelector("[data-rm-op]").addEventListener("click", () => {
+      const next = getRoomPlannerState(room).openings.filter((x) => x.id !== op.id);
+      state.scene3d.applyRoomOpenings(room.id, next);
+      persistRoomPlanner(room, { openings: next }, "Removed wall opening.");
+    });
+
+    const syncSlider = (commit = false) => {
+      const wVal = Number(card.querySelector(".op-w-slider").value);
+      const hVal = Number(card.querySelector(".op-h-slider").value);
+      const sSlider = card.querySelector(".op-s-slider");
+      const sVal = sSlider ? Number(sSlider.value) : 0;
+      card.querySelector(".op-w-val").textContent = `${wVal.toFixed(1)} ft`;
+      card.querySelector(".op-h-val").textContent = `${hVal.toFixed(1)} ft`;
+      if (sSlider) card.querySelector(".op-s-val").textContent = `${sVal.toFixed(1)} ft`;
+
+      const next = getRoomPlannerState(room).openings.map((x) =>
+        x.id === op.id
+          ? { ...x, width_ft: wVal.toFixed(2), height_ft: hVal.toFixed(2), sill_ft: sVal.toFixed(2) }
+          : x
+      );
+      state.scene3d.applyRoomOpenings(room.id, next);
+      if (commit) {
+        persistRoomPlanner(room, { openings: next }, "Saved opening dimensions.");
+      }
+    };
+
+    for (const sl of card.querySelectorAll('input[type="range"]')) {
+      sl.addEventListener("input", () => syncSlider(false));
+      sl.addEventListener("change", () => syncSlider(true));
+    }
+
+    itemsList.appendChild(card);
+  }
+
+  list.appendChild(panel);
+}
+
+function renderKitchenPlannerPanel(room, list) {
+  const planner = getRoomPlannerState(room);
+  const k = planner.kitchen;
+  const maxMain = Math.max(5.5, Math.min(16, Number(room.length_ft) - 0.5));
+  const maxRet = Math.max(3.5, Math.min(12, k.layout === "parallel" ? Number(room.length_ft) - 0.5 : Number(room.width_ft) - 2.0));
+
+  const panel = document.createElement("div");
+  panel.className = "planner-panel";
+  panel.innerHTML = `
+    <div class="planner-panel-head">
+      <span class="planner-panel-title">Modular Kitchen Layout</span>
+      <span class="mono muted-sm" id="kitchenSqftLabel">${Number(room.wardrobe_sqft).toFixed(0)} sq ft</span>
+    </div>
+    <div class="planner-presets-grid" id="kitchenLayoutBtns"></div>
+    <div class="planner-slider-row">
+      <div class="planner-slider-top"><span>Main Counter Length</span><strong id="kMainVal">${k.counter_length_ft.toFixed(1)} ft</strong></div>
+      <input type="range" id="kMainSlider" min="4.0" max="${maxMain.toFixed(1)}" step="0.25" value="${Math.min(maxMain, k.counter_length_ft)}" />
+    </div>
+    ${
+      k.layout !== "straight"
+        ? `<div class="planner-slider-row">
+             <div class="planner-slider-top"><span>${k.layout === "parallel" ? "Parallel Counter" : "L-Return Leg"}</span><strong id="kRetVal">${k.return_leg_ft.toFixed(1)} ft</strong></div>
+             <input type="range" id="kRetSlider" min="3.0" max="${maxRet.toFixed(1)}" step="0.25" value="${Math.min(maxRet, k.return_leg_ft)}" />
+           </div>`
+        : ""
+    }
+    <label class="vision-checkbox-row" style="padding:6px 8px;">
+      <input type="checkbox" id="kLoftCheck" ${k.include_loft ? "checked" : ""} />
+      <span>Include overhead ceiling loft cabinets</span>
+    </label>
+  `;
+
+  const btns = panel.querySelector("#kitchenLayoutBtns");
+  for (const preset of KITCHEN_LAYOUT_PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `planner-preset-btn ${k.layout === preset.id ? "active" : ""}`;
+    b.textContent = preset.label.split(" ")[0];
+    b.title = `${preset.label} — ${preset.subtitle}`;
+    b.addEventListener("click", () => {
+      const nextK = {
+        layout: preset.id,
+        counter_length_ft: k.counter_length_ft.toFixed(2),
+        return_leg_ft: k.return_leg_ft.toFixed(2),
+        include_loft: k.include_loft,
+      };
+      state.scene3d.applyKitchenPlanner(room.id, nextK);
+      persistRoomPlanner(room, { kitchen: nextK }, `Kitchen layout set to ${preset.label}.`);
+    });
+    btns.appendChild(b);
+  }
+
+  const readKitchenForm = () => ({
+    layout: k.layout,
+    counter_length_ft: Number(panel.querySelector("#kMainSlider").value).toFixed(2),
+    return_leg_ft: panel.querySelector("#kRetSlider")
+      ? Number(panel.querySelector("#kRetSlider").value).toFixed(2)
+      : k.return_leg_ft.toFixed(2),
+    include_loft: panel.querySelector("#kLoftCheck").checked,
+  });
+
+  const onInput = () => {
+    const cur = readKitchenForm();
+    panel.querySelector("#kMainVal").textContent = `${Number(cur.counter_length_ft).toFixed(1)} ft`;
+    const retEl = panel.querySelector("#kRetVal");
+    if (retEl) retEl.textContent = `${Number(cur.return_leg_ft).toFixed(1)} ft`;
+    state.scene3d.applyKitchenPlanner(room.id, cur);
+  };
+  const onCommit = () => {
+    persistRoomPlanner(room, { kitchen: readKitchenForm() }, "Saved modular kitchen layout & updated INR quote.");
+  };
+
+  for (const sl of panel.querySelectorAll('input[type="range"]')) {
+    sl.addEventListener("input", onInput);
+    sl.addEventListener("change", onCommit);
+  }
+  panel.querySelector("#kLoftCheck").addEventListener("change", () => {
+    onInput();
+    onCommit();
+  });
+
+  list.appendChild(panel);
+
+  // Quick Kitchen Cabinet Finishes (live rate_card_items LAMINATE swatches!)
+  const finHeading = document.createElement("div");
+  finHeading.className = "drawer-section-label";
+  finHeading.textContent = "Cabinet Finishes (Live Rate Card)";
+  list.appendChild(finHeading);
+
+  const lamOpts = (room.slot_options || []).filter((o) => o.slot_category === "LAMINATE");
+  for (const opt of lamOpts) {
+    const meta = opt.material_meta || {};
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `swatch-card ${opt.is_selected ? "selected" : ""}`;
+    card.innerHTML = `
+      <div class="swatch-tile" style="background: linear-gradient(135deg, ${meta.hex || "#E6DEC8"} 58%, ${meta.accent || "#CFC7B8"} 100%);"></div>
+      <div class="swatch-body">
+        <div class="swatch-title">${opt.option_label}</div>
+        <div class="swatch-sub">${meta.finish_label || opt.unit_type}</div>
+      </div>
+      <div class="swatch-price">${formatINR(opt.line_total, { decimals: false })}</div>
+    `;
+    card.addEventListener("click", () => handleSwatchClick(opt));
+    list.appendChild(card);
+  }
+}
+
+function renderWardrobePlannerPanel(room, list) {
+  const planner = getRoomPlannerState(room);
+  const w = planner.wardrobe;
+  const estSqft = (w.width_ft * w.height_ft * (w.door_style === "loft_ceiling" ? 1.1 : 1.0)).toFixed(1);
+
+  const panel = document.createElement("div");
+  panel.className = "planner-panel";
+  panel.innerHTML = `
+    <div class="planner-panel-head">
+      <span class="planner-panel-title">Resizable Wardrobe</span>
+      <span class="mono muted-sm" id="wardSqftVal">${estSqft} sq ft</span>
+    </div>
+    <div class="muted-sm" style="font-size:11px;">Drag wardrobe in 3D to snap against any wall, or resize below to recalculate INR quote.</div>
+    <div class="planner-presets-grid" id="wardStyleBtns"></div>
+    <div class="planner-wall-chips" id="wardWallChips"></div>
+    <div class="planner-slider-row">
+      <div class="planner-slider-top"><span>Width (3–10 ft)</span><strong id="wWidVal">${w.width_ft.toFixed(1)} ft</strong></div>
+      <input type="range" id="wWidSlider" min="3.0" max="10.0" step="0.25" value="${w.width_ft}" />
+    </div>
+    <div class="planner-slider-row">
+      <div class="planner-slider-top"><span>Height (6–9.5 ft)</span><strong id="wHeiVal">${w.height_ft.toFixed(1)} ft</strong></div>
+      <input type="range" id="wHeiSlider" min="6.0" max="9.5" step="0.25" value="${w.height_ft}" />
+    </div>
+    <div class="planner-slider-row">
+      <div class="planner-slider-top"><span>Depth (1.5–2.5 ft)</span><strong id="wDepVal">${w.depth_ft.toFixed(1)} ft</strong></div>
+      <input type="range" id="wDepSlider" min="1.5" max="2.5" step="0.1" value="${w.depth_ft}" />
+    </div>
+  `;
+
+  const styleBtns = panel.querySelector("#wardStyleBtns");
+  for (const st of WARDROBE_STYLE_PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `planner-preset-btn ${w.door_style === st.id ? "active" : ""}`;
+    b.textContent = st.id === "hinged" ? "Hinged" : st.id === "sliding_mirror" ? "Sliding Mirror" : "Full + Loft";
+    b.title = `${st.label} — ${st.subtitle}`;
+    b.addEventListener("click", () => {
+      const nextW = {
+        ...w,
+        width_ft: w.width_ft.toFixed(2),
+        height_ft: (st.id === "loft_ceiling" ? Math.min(9.5, Number(room.height_ft)) : w.height_ft).toFixed(2),
+        depth_ft: w.depth_ft.toFixed(2),
+        door_style: st.id,
+      };
+      state.scene3d.applyWardrobePlanner(room.id, nextW);
+      persistRoomPlanner(room, { wardrobe: nextW }, `Wardrobe style set to ${st.label}.`);
+    });
+    styleBtns.appendChild(b);
+  }
+
+  const wallChips = panel.querySelector("#wardWallChips");
+  for (const side of ["east", "west", "north", "south"]) {
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = `wall-chip ${w.wall_side === side ? "active" : ""}`;
+    c.textContent = `${side.charAt(0).toUpperCase() + side.slice(1)} Wall`;
+    c.addEventListener("click", () => {
+      const nextW = {
+        ...w,
+        wall_side: side,
+        u: 0.5,
+        width_ft: w.width_ft.toFixed(2),
+        height_ft: w.height_ft.toFixed(2),
+        depth_ft: w.depth_ft.toFixed(2),
+      };
+      state.scene3d.applyWardrobePlanner(room.id, nextW);
+      persistRoomPlanner(room, { wardrobe: nextW }, `Wardrobe snapped to ${side} wall.`);
+    });
+    wallChips.appendChild(c);
+  }
+
+  const readWardForm = () => ({
+    wall_side: w.wall_side,
+    u: w.u,
+    width_ft: Number(panel.querySelector("#wWidSlider").value).toFixed(2),
+    height_ft: Number(panel.querySelector("#wHeiSlider").value).toFixed(2),
+    depth_ft: Number(panel.querySelector("#wDepSlider").value).toFixed(2),
+    door_style: w.door_style,
+  });
+
+  const onInput = () => {
+    const cur = readWardForm();
+    panel.querySelector("#wWidVal").textContent = `${Number(cur.width_ft).toFixed(1)} ft`;
+    panel.querySelector("#wHeiVal").textContent = `${Number(cur.height_ft).toFixed(1)} ft`;
+    panel.querySelector("#wDepVal").textContent = `${Number(cur.depth_ft).toFixed(1)} ft`;
+    const liveSqft = (
+      Number(cur.width_ft) *
+      Number(cur.height_ft) *
+      (cur.door_style === "loft_ceiling" ? 1.1 : 1.0)
+    ).toFixed(1);
+    panel.querySelector("#wardSqftVal").textContent = `${liveSqft} sq ft`;
+    state.scene3d.applyWardrobePlanner(room.id, cur);
+  };
+  const onCommit = () => {
+    persistRoomPlanner(room, { wardrobe: readWardForm() }, "Wardrobe resized — INR quote updated.");
+  };
+
+  for (const sl of panel.querySelectorAll('input[type="range"]')) {
+    sl.addEventListener("input", onInput);
+    sl.addEventListener("change", onCommit);
+  }
+
+  list.appendChild(panel);
+
+  // Quick Wardrobe Laminate Finishes (live rate_card_items!)
+  const finHeading = document.createElement("div");
+  finHeading.className = "drawer-section-label";
+  finHeading.textContent = "Wardrobe Laminate Finishes";
+  list.appendChild(finHeading);
+
+  const lamOpts = (room.slot_options || []).filter((o) => o.slot_category === "LAMINATE");
+  for (const opt of lamOpts) {
+    const meta = opt.material_meta || {};
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `swatch-card ${opt.is_selected ? "selected" : ""}`;
+    card.innerHTML = `
+      <div class="swatch-tile" style="background: linear-gradient(135deg, ${meta.hex || "#E6DEC8"} 58%, ${meta.accent || "#CFC7B8"} 100%);"></div>
+      <div class="swatch-body">
+        <div class="swatch-title">${opt.option_label}</div>
+        <div class="swatch-sub">${meta.finish_label || opt.unit_type}</div>
+      </div>
+      <div class="swatch-price">${formatINR(opt.line_total, { decimals: false })}</div>
+    `;
+    card.addEventListener("click", () => handleSwatchClick(opt));
+    list.appendChild(card);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -893,6 +1303,14 @@ function renderMeasurementsView() {
 
   const photos = room.photos || [];
   document.getElementById("photoCountLabel").textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
+  const autoEstBtn = document.getElementById("btnAutoEstimateRoomPhotos");
+  if (autoEstBtn) {
+    autoEstBtn.disabled = photos.length === 0 || isLocked();
+    autoEstBtn.title =
+      photos.length === 0
+        ? "Upload at least one photo for this room first"
+        : "Run Gemini Vision on uploaded photos to estimate dimensions, beams & starter finishes";
+  }
   const gallery = document.getElementById("photoGallery");
   gallery.innerHTML = "";
 
@@ -963,6 +1381,94 @@ function renderAiDraftView() {
   }
   if (!proj.call_audio_path) {
     flags.push("No discovery call audio file archived — transcript/manual intake only.");
+  }
+
+  // Include persisted Vision room missing_info_flags if present
+  const visionRoomsFromState = state.version.rooms.filter(
+    (r) => r.wall_overrides && r.wall_overrides._vision_meta
+  );
+  for (const r of visionRoomsFromState) {
+    const vFlags = r.wall_overrides._vision_meta.missing_info_flags || [];
+    for (const vf of vFlags) {
+      flags.push(`${r.display_name}: ${vf}`);
+    }
+  }
+
+  // Render Vision Room-by-Room Estimate Summary card if Vision analysis exists for this project
+  const visionCard = document.getElementById("visionResultsCard");
+  const visionList = document.getElementById("visionRoomSummaryList");
+  const visionMeta = document.getElementById("visionSummaryMeta");
+  const liveVision =
+    state.lastVisionAnalysis && state.lastVisionAnalysis.projectId === proj.id
+      ? state.lastVisionAnalysis
+      : null;
+
+  if (liveVision || visionRoomsFromState.length > 0) {
+    visionCard.classList.remove("hidden");
+    const providerLabel =
+      (liveVision && liveVision.provider) ||
+      (visionRoomsFromState[0]?.wall_overrides?._vision_meta?.provider) ||
+      "vision";
+    visionMeta.textContent =
+      (liveVision && liveVision.payload?.summary) ||
+      `Vision-drafted estimates (${providerLabel}) across ${visionRoomsFromState.length} room(s).`;
+
+    visionList.innerHTML = "";
+    const roomRows =
+      visionRoomsFromState.length > 0
+        ? visionRoomsFromState.map((r) => {
+            const vm = r.wall_overrides._vision_meta || {};
+            return {
+              label: r.display_name,
+              room_type: r.room_code,
+              dims: `${r.length_ft} × ${r.width_ft} × ${r.height_ft} ft`,
+              deduction: r.deduction_sqft,
+              site_notes: r.site_notes || "",
+              flags: vm.missing_info_flags || [],
+              wall_style: vm.wall_style,
+              ceiling_type: vm.ceiling_type,
+              furniture_preset: vm.furniture_preset,
+            };
+          })
+        : liveVision.payload.rooms.map((vr) => ({
+            label: vr.label,
+            room_type: vr.room_type,
+            dims: `${vr.length_ft} × ${vr.width_ft} × ${vr.height_ft} ft`,
+            deduction: vr.beam_window_deduction_sqft,
+            site_notes: vr.site_notes,
+            flags: vr.missing_info_flags || [],
+            wall_style: vr.wall_style,
+            ceiling_type: vr.ceiling_type,
+            furniture_preset: vr.furniture_preset,
+          }));
+
+    for (const item of roomRows) {
+      const card = document.createElement("div");
+      card.className = "vision-room-card";
+      const flagsHtml = (item.flags || [])
+        .map((f) => `<span class="vision-flag-pill">⚠ ${f}</span>`)
+        .join("");
+      const chips = [
+        item.wall_style ? `Wall: ${item.wall_style}` : null,
+        item.ceiling_type ? `Ceiling: ${item.ceiling_type}` : null,
+        item.furniture_preset ? `Furniture: ${item.furniture_preset}` : null,
+      ]
+        .filter(Boolean)
+        .map((c) => `<span class="vision-starter-chip">${c}</span>`)
+        .join("");
+      card.innerHTML = `
+        <div class="vision-room-head">
+          <strong>${item.label} <span class="muted-sm mono">(${item.room_type})</span></strong>
+          <span class="vision-room-dims">${item.dims} · Deduct ${item.deduction} sq ft</span>
+        </div>
+        <div class="vision-room-notes">${item.site_notes}</div>
+        ${chips ? `<div class="vision-starter-row">${chips}</div>` : ""}
+        ${flagsHtml ? `<div class="vision-flags-row">${flagsHtml}</div>` : ""}
+      `;
+      visionList.appendChild(card);
+    }
+  } else {
+    visionCard.classList.add("hidden");
   }
 
   const flagsEl = document.getElementById("missingFlagsList");
@@ -1304,7 +1810,6 @@ async function handleSwatchClick(option) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleApplySelectedToAllRoomWalls() {
   const room = getActiveRoom();
   if (!room || !state.selectedWallId) return;
@@ -1331,7 +1836,6 @@ async function handleApplySelectedToAllRoomWalls() {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleWallDecorUpdate(wallId, presetId, placement = {}) {
   const room = getActiveRoom();
   if (!room || !wallId) return;
@@ -1361,7 +1865,6 @@ async function handleWallDecorUpdate(wallId, presetId, placement = {}) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleWallDecorDragged(roomId, wallId, presetId, u, v) {
   const room = (state.version?.rooms || []).find((r) => r.id === roomId);
   if (!room || !wallId || !presetId || presetId === "none") return;
@@ -1417,7 +1920,6 @@ async function handleDiningSelect(rateItem) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleAccentChairSelect(rateItem) {
   const hall = getHallRoom();
   if (!hall) return;
@@ -1444,7 +1946,6 @@ async function handleAccentChairSelect(rateItem) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleFloorFurnitureDragged(roomId, furnitureKey, u, w) {
   const room = (state.version?.rooms || []).find((r) => r.id === roomId);
   if (!room) return;
@@ -1463,7 +1964,6 @@ async function handleFloorFurnitureDragged(roomId, furnitureKey, u, w) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
 }
-
 async function handleResetFloorFurniture() {
   const hall = getHallRoom();
   if (!hall) return;
@@ -1497,6 +1997,103 @@ async function handleResetFloorFurniture() {
   } catch (err) {
     showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
   }
+}
+
+// ---------------------------------------------------------------------------
+// Real-Time 3D Room Planner Handlers (Openings, Modular Kitchen, Wardrobe)
+// ---------------------------------------------------------------------------
+async function persistRoomPlanner(room, partialPayload, successMsg = null) {
+  if (!room) return;
+  try {
+    const res = await api.updateRoomPlanner(room.id, partialPayload);
+    state.hud = res.hud;
+    room.wall_overrides = res.room.wall_overrides;
+    room.wardrobe_sqft = res.room.wardrobe_sqft;
+    if (res.room.slot_options) {
+      room.slot_options = res.room.slot_options;
+    }
+    renderTopBar();
+    renderMaterialStudio();
+    renderMeasurementsView();
+    renderQuoteView();
+    if (successMsg) showToast(successMsg, "success");
+  } catch (err) {
+    showToast(`${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`, "error");
+  }
+}
+
+function handleAddWallOpening(room, wallSpec, preset) {
+  if (isLocked()) {
+    showToast("409 Conflict: Version is FINAL_LOCKED. Clone v2 to modify openings.", "error");
+    return;
+  }
+  const entry = state.scene3d.roomEntries.get(room.id);
+  const wallObj = entry && entry.walls.get(wallSpec.wallId);
+  const clampedWidthFt = Math.min(Number(preset.width_ft), Math.max(1.5, wallSpec.widthFt - 0.8));
+  const widthM = clampedWidthFt * 0.3048;
+
+  // Verify 0.3m door clearance before adding!
+  let startU = 0.5;
+  if (wallObj) {
+    let check = state.scene3d.clampOpeningAlongWall(wallObj, 0, widthM);
+    if (!check.valid) {
+      // Try placing to the left or right of doorway with a compact 3.0 ft width
+      const compactW = Math.min(widthM, 3.0 * 0.3048);
+      check = state.scene3d.clampOpeningAlongWall(wallObj, -wallObj.spanM * 0.3, compactW);
+      if (!check.valid) {
+        showToast(check.reason || "Cannot overlap doorway frame (0.3m clearance required).", "error");
+        return;
+      }
+      startU = check.u;
+    } else {
+      startU = check.u;
+    }
+  }
+
+  const newOp = {
+    id: `op_${Date.now().toString(36)}`,
+    wall_id: wallSpec.wallId,
+    kind: preset.kind,
+    preset: preset.id,
+    u: startU,
+    width_ft: clampedWidthFt.toFixed(2),
+    height_ft: Math.min(Number(preset.height_ft), Math.max(1.5, Number(room.height_ft) - 0.6)).toFixed(2),
+    sill_ft: preset.kind === "door" ? "0.00" : Number(preset.sill_ft).toFixed(2),
+  };
+
+  const next = [...getRoomPlannerState(room).openings, newOp];
+  state.scene3d.applyRoomOpenings(room.id, next);
+  persistRoomPlanner(room, { openings: next }, `Added ${preset.label} on ${wallSpec.label}.`);
+}
+
+async function handleOpeningDragged(roomId, openingId, newU) {
+  const room = (state.version?.rooms || []).find((r) => r.id === roomId);
+  if (!room) return;
+  const next = getRoomPlannerState(room).openings.map((o) =>
+    o.id === openingId ? { ...o, u: newU } : o
+  );
+  await persistRoomPlanner(room, { openings: next }, "Saved wall opening position.");
+}
+
+async function handleWardrobeDragged(roomId, wallSide, newU) {
+  const room = (state.version?.rooms || []).find((r) => r.id === roomId);
+  if (!room) return;
+  const cur = getRoomPlannerState(room).wardrobe;
+  const nextW = {
+    wall_side: wallSide,
+    u: newU,
+    width_ft: cur.width_ft.toFixed(2),
+    height_ft: cur.height_ft.toFixed(2),
+    depth_ft: cur.depth_ft.toFixed(2),
+    door_style: cur.door_style,
+  };
+  await persistRoomPlanner(room, { wardrobe: nextW }, `Wardrobe snapped to ${wallSide} wall.`);
+}
+
+function syncLightingMoodButtons() {
+  document.querySelectorAll("#lightingMoodBar .mood-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mood === state.activeLightingMood);
+  });
 }
 
 function renderNewProjectRoomRows() {
@@ -1717,6 +2314,182 @@ async function handleSubmitCallDraft(event) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Gemini Vision Room-Draft Analyzer (Photos -> Parametric 3D Flat)
+// ---------------------------------------------------------------------------
+function renderVisionThumbnails() {
+  const strip = document.getElementById("visionThumbStrip");
+  const countEl = document.getElementById("visionSelectedCount");
+  if (!strip || !countEl) return;
+
+  const files = state.visionFiles || [];
+  countEl.textContent = `${files.length} photo${files.length === 1 ? "" : "s"} selected`;
+  strip.innerHTML = "";
+  if (files.length === 0) {
+    strip.classList.add("hidden");
+    return;
+  }
+  strip.classList.remove("hidden");
+
+  files.forEach((file, idx) => {
+    const thumb = document.createElement("div");
+    thumb.className = "vision-thumb";
+    const url = URL.createObjectURL(file);
+    thumb.innerHTML = `
+      <img src="${url}" alt="${file.name}" />
+      <button type="button" class="vision-thumb-rm" aria-label="Remove ${file.name}">×</button>
+      <div class="vision-thumb-name" title="${file.name}">${file.name}</div>
+    `;
+    thumb.querySelector("img").addEventListener("load", () => URL.revokeObjectURL(url));
+    thumb.querySelector(".vision-thumb-rm").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.visionFiles.splice(idx, 1);
+      renderVisionThumbnails();
+    });
+    strip.appendChild(thumb);
+  });
+}
+
+function addVisionFiles(fileList) {
+  const incoming = Array.from(fileList || []).filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic)$/i.test(f.name));
+  if (incoming.length === 0) return;
+  state.visionFiles = [...state.visionFiles, ...incoming].slice(0, 12);
+  renderVisionThumbnails();
+}
+
+function mapVisionLightingMode(mode) {
+  const m = String(mode || "").toLowerCase();
+  if (m.includes("spot")) return "spotlights";
+  if (m.includes("pend")) return "pendant";
+  if (m.includes("even")) return "evening";
+  return "cove";
+}
+
+async function handleSubmitVisionPhotos(event) {
+  event.preventDefault();
+  if (!state.visionFiles || state.visionFiles.length === 0) {
+    showToast("Please select or drop at least 1 room photo to analyze.", "error");
+    return;
+  }
+
+  const createNew = document.getElementById("visionCreateNewProj").checked;
+  const btn = document.getElementById("btnAnalyzeVisionPhotos");
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Inspecting room layout, beams & finishes...";
+
+  try {
+    const fd = new FormData();
+    for (const file of state.visionFiles) {
+      fd.append("photos", file, file.name);
+    }
+
+    const roomOverride = document.getElementById("visionRoomOverride").value.trim();
+    const notes = document.getElementById("visionNotes").value.trim();
+    if (roomOverride) fd.append("room_type", roomOverride);
+    if (notes) fd.append("notes", notes);
+
+    let res;
+    if (createNew) {
+      const title = document.getElementById("visionTitle").value.trim() || "Mumbai Flat — Photo Draft";
+      const clientName = document.getElementById("visionClientName").value.trim() || "Walk-in Client";
+      const flatType = document.getElementById("visionFlatType").value || "2BHK";
+      const budget = document.getElementById("visionBudget").value || "500000";
+      const stateCode = document.getElementById("visionStateCode").value.trim() || "27";
+      fd.append("title", title);
+      fd.append("client_name", clientName);
+      fd.append("flat_type", flatType);
+      fd.append("target_budget", String(Number(budget).toFixed(2)));
+      fd.append("client_state_code", stateCode);
+      res = await api.createProjectFromPhotos(fd);
+    } else {
+      const projId = state.version?.project?.id;
+      if (!projId) throw new Error("No active project loaded.");
+      fd.append("version_id", String(state.version.id));
+      res = await api.analyzeProjectPhotos(projId, fd);
+    }
+
+    state.lastAiProvider = res.ai_provider;
+    state.lastVisionAnalysis = {
+      projectId: res.version.project.id,
+      provider: res.ai_provider,
+      payload: res.vision_analysis,
+    };
+
+    const hallEst = (res.vision_analysis?.rooms || []).find((r) => r.room_type === "HALL") || res.vision_analysis?.rooms?.[0];
+    if (hallEst && hallEst.lighting_mode) {
+      state.activeLightingMode = mapVisionLightingMode(hallEst.lighting_mode);
+    }
+
+    state.visionFiles = [];
+    document.getElementById("visionPhotoInput").value = "";
+    renderVisionThumbnails();
+
+    state.projects = await api.listProjects();
+    populateProjectAndVersionSelectors(state.projects, res.version.id);
+    await loadVersion(res.version.id);
+    showToast(
+      `Vision drafted ${res.vision_analysis.rooms.length} room(s) (${res.ai_provider}). All rooms flagged unverified.`,
+      "success"
+    );
+  } catch (err) {
+    showToast(
+      `${err instanceof APIError && err.status === 409 ? "409 Conflict: " : "Vision analysis failed: "}${err.message}`,
+      "error"
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
+
+async function handleAutoEstimateRoomPhotos() {
+  const room = getActiveRoom();
+  const proj = state.version?.project;
+  if (!room || !proj) return;
+  if (!room.photos || room.photos.length === 0) {
+    showToast(`Upload at least one site photo for ${room.display_name} first.`, "error");
+    return;
+  }
+
+  const btn = document.getElementById("btnAutoEstimateRoomPhotos");
+  const origText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Inspecting uploaded photos...";
+
+  try {
+    const fd = new FormData();
+    fd.append("room_id", String(room.id));
+    fd.append("room_type", room.room_code);
+    fd.append("version_id", String(state.version.id));
+    const notesVal = document.getElementById("inputSiteNotes").value.trim();
+    if (notesVal && !notesVal.startsWith("Estimated from")) fd.append("notes", notesVal);
+
+    const res = await api.analyzeProjectPhotos(proj.id, fd);
+    state.lastAiProvider = res.ai_provider;
+    state.lastVisionAnalysis = {
+      projectId: res.version.project.id,
+      provider: res.ai_provider,
+      payload: res.vision_analysis,
+    };
+
+    await loadVersion(res.version.id, room.room_code);
+    showToast(
+      `Auto-estimated ${room.display_name} from ${room.photos.length} photo(s) (${res.ai_provider}). Verify with tape measure before locking.`,
+      "success"
+    );
+  } catch (err) {
+    showToast(
+      `${err instanceof APIError && err.status === 409 ? "409 Conflict: " : ""}${err.message}`,
+      "error"
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+    renderMeasurementsView();
+  }
+}
+
 async function handleRequestOtp() {
   try {
     const res = await api.requestLockOtp(state.version.id);
@@ -1803,6 +2576,20 @@ function bindEvents() {
   document.getElementById("btnCancelNewProj").addEventListener("click", closeNewProj);
   document.getElementById("newProjectForm").addEventListener("submit", handleCreateManualProject);
 
+  // Real-Time Architectural Lighting Mood Segmented Bar (Morning | Golden | Evening)
+  document.querySelectorAll("#lightingMoodBar .mood-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const moodId = btn.dataset.mood;
+      state.activeLightingMood = moodId;
+      state.scene3d.setLightingMood(moodId);
+      state.activeLightingMode = state.scene3d.activeLightingMode;
+      syncLightingMoodButtons();
+      if (state.activeCategory === "LIGHTING") renderMaterialStudio();
+      const label = (LIGHTING_MOODS.find((m) => m.id === moodId) || {}).label || moodId;
+      showToast(`Lighting Mood: ${label}`, "info");
+    });
+  });
+
   document.getElementById("btnCamCenter").addEventListener("click", () => {
     state.scene3d.focusRoomCenter();
   });
@@ -1854,6 +2641,37 @@ function bindEvents() {
   });
   document.getElementById("btnToggleVerify").addEventListener("click", handleToggleVerify);
   document.getElementById("photoUploadForm").addEventListener("submit", handlePhotoUpload);
+  document.getElementById("btnAutoEstimateRoomPhotos").addEventListener("click", handleAutoEstimateRoomPhotos);
+
+  // Vision Photo-to-Draft dropzone & form
+  const dropzone = document.getElementById("visionDropzone");
+  const visionInput = document.getElementById("visionPhotoInput");
+  dropzone.addEventListener("click", () => visionInput.click());
+  dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      visionInput.click();
+    }
+  });
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("drag-over");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("drag-over");
+    addVisionFiles(e.dataTransfer?.files);
+  });
+  visionInput.addEventListener("change", (e) => addVisionFiles(e.target.files));
+
+  const createNewChk = document.getElementById("visionCreateNewProj");
+  const newProjFields = document.getElementById("visionNewProjFields");
+  createNewChk.addEventListener("change", () => {
+    newProjFields.classList.toggle("hidden", !createNewChk.checked);
+  });
+  document.getElementById("visionPhotoForm").addEventListener("submit", handleSubmitVisionPhotos);
+  document.getElementById("btnVisionOpenShowroom").addEventListener("click", () => switchView("showroom"));
 
   document.getElementById("callDraftForm").addEventListener("submit", handleSubmitCallDraft);
 

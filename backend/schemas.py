@@ -129,6 +129,64 @@ class RoomPhotoAIAnnotation(BaseModel):
     notes: str | None = None
 
 
+class VisionPhotoMapping(BaseModel):
+    photo_index: int = Field(..., ge=0)
+    room_type: str = Field(..., min_length=2, max_length=40)
+    photo_tag: PhotoTag = PhotoTag.GENERAL
+    caption: str = Field(default="Mumbai flat site photo", max_length=255)
+    detected_features: list[str] = Field(default_factory=list)
+
+
+class VisionRoomEstimate(BaseModel):
+    room_type: str = Field(..., min_length=2, max_length=40)
+    label: str = Field(..., min_length=2, max_length=100)
+    length_ft: DimDecimal = Field(..., gt=Decimal("1.00"), le=Decimal("100.00"))
+    width_ft: DimDecimal = Field(..., gt=Decimal("1.00"), le=Decimal("100.00"))
+    height_ft: DimDecimal = Field(default=Decimal("9.50"), gt=Decimal("6.00"), le=Decimal("20.00"))
+    wardrobe_sqft: DimDecimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    beam_window_deduction_sqft: DimDecimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    site_notes: str = Field(default="Estimated from room photos — verify with tape measure before locking.")
+    missing_info_flags: list[str] = Field(default_factory=list)
+    wall_style: str | None = Field(default=None, max_length=60)
+    ceiling_type: str | None = Field(default=None, max_length=60)
+    laminate_style: str | None = Field(default=None, max_length=60)
+    lighting_mode: str = Field(default="warm_cove", max_length=40)
+    furniture_preset: str = Field(default="keep_existing", max_length=60)
+    is_verified: bool = Field(default=False)
+
+    @field_validator("room_type")
+    @classmethod
+    def normalize_room_type(cls, value: str) -> str:
+        cleaned = value.strip().upper().replace(" ", "_")
+        aliases = {
+            "LIVING_HALL": "HALL",
+            "LIVING_ROOM": "HALL",
+            "LIVING": "HALL",
+            "ENTRY": "MAIN_DOOR",
+            "FOYER": "MAIN_DOOR",
+            "ENTRANCE": "MAIN_DOOR",
+            "BEDROOM": "MASTER_BEDROOM",
+            "MASTER": "MASTER_BEDROOM",
+            "BATHROOM": "WASHROOM",
+            "TOILET": "WASHROOM",
+        }
+        return aliases.get(cleaned, cleaned)
+
+    @field_validator("is_verified")
+    @classmethod
+    def enforce_unverified_safety_gate(cls, _value: bool) -> bool:
+        # Hard Safety Rule: AI-estimated rooms are ALWAYS unverified until tape-measured on site.
+        return False
+
+
+class VisionFlatDraftPayload(BaseModel):
+    flat_type: str = Field(default="2BHK", max_length=50)
+    summary: str = Field(..., min_length=5)
+    overall_missing_info_flags: list[str] = Field(default_factory=list)
+    rooms: list[VisionRoomEstimate] = Field(..., min_length=1)
+    photo_mappings: list[VisionPhotoMapping] = Field(default_factory=list)
+
+
 # -----------------------------------------------------------------------------
 # Project Schemas
 # -----------------------------------------------------------------------------
@@ -228,6 +286,39 @@ class RoomFurnitureUpdate(BaseModel):
     accent_item_code: str | None = Field(default=None, max_length=40)
     accent_u: float | None = Field(default=None, ge=0.0, le=1.0)
     accent_w: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class WallOpeningConfig(BaseModel):
+    id: str = Field(..., min_length=2, max_length=60)
+    wall_id: str = Field(..., min_length=2, max_length=60)
+    kind: str = Field(..., pattern="^(window|door)$")
+    preset: str = Field(..., min_length=2, max_length=40)
+    u: float = Field(default=0.5, ge=0.05, le=0.95)
+    width_ft: DimDecimal = Field(default=Decimal("4.50"), ge=Decimal("1.50"), le=Decimal("14.00"))
+    height_ft: DimDecimal = Field(default=Decimal("4.50"), ge=Decimal("1.50"), le=Decimal("10.00"))
+    sill_ft: DimDecimal = Field(default=Decimal("2.50"), ge=Decimal("0.00"), le=Decimal("7.50"))
+
+
+class KitchenPlannerConfig(BaseModel):
+    layout: str = Field(default="l_shaped", pattern="^(straight|parallel|l_shaped)$")
+    counter_length_ft: DimDecimal = Field(default=Decimal("8.00"), ge=Decimal("4.00"), le=Decimal("18.00"))
+    return_leg_ft: DimDecimal = Field(default=Decimal("5.50"), ge=Decimal("0.00"), le=Decimal("14.00"))
+    include_loft: bool = True
+
+
+class WardrobePlannerConfig(BaseModel):
+    wall_side: str = Field(default="east", pattern="^(north|south|east|west)$")
+    u: float = Field(default=0.5, ge=0.05, le=0.95)
+    width_ft: DimDecimal = Field(default=Decimal("7.00"), ge=Decimal("3.00"), le=Decimal("10.00"))
+    height_ft: DimDecimal = Field(default=Decimal("8.00"), ge=Decimal("6.00"), le=Decimal("9.50"))
+    depth_ft: DimDecimal = Field(default=Decimal("2.00"), ge=Decimal("1.50"), le=Decimal("2.50"))
+    door_style: str = Field(default="hinged", pattern="^(hinged|sliding_mirror|loft_ceiling)$")
+
+
+class RoomPlannerUpdate(BaseModel):
+    openings: list[WallOpeningConfig] | None = None
+    kitchen: KitchenPlannerConfig | None = None
+    wardrobe: WardrobePlannerConfig | None = None
 
 
 class ManualRoomInput(BaseModel):

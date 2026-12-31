@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import func, select
@@ -14,12 +15,14 @@ from sqlalchemy.orm import Session, selectinload
 from database import TenantRepository, get_db
 from models import (
     OptionSlotCategory,
+    PhotoTag,
     Project,
     ProjectRoom,
     ProjectRoomPhoto,
     ProjectVersion,
     RateCardItem,
     SelectionAuditLog,
+    SlotCategory,
     Studio,
     VersionSlotOption,
     VersionStatus,
@@ -34,8 +37,9 @@ from schemas import (
     RateCardItemRead,
     SelectionAuditLogRead,
     StudioRead,
+    VisionRoomEstimate,
 )
-from services.ai_call_parser import analyze_discovery_call
+from services.ai_call_parser import analyze_discovery_call, analyze_room_photos
 from services.pricing import match_top_template_options, recalculate_version_totals
 from services.storage import storage_service
 
@@ -424,6 +428,557 @@ async def create_project_from_call(
     loaded = _load_version_detail(db, studio.id, version.id)
     return {
         "ai_provider": provider_mode,
+        "version": ProjectVersionDetailRead.model_validate(loaded).model_dump(mode="json"),
+        "hud": hud.model_dump(mode="json"),
+    }
+
+
+def _rate_card_catalog_summary(rate_card_items: list[RateCardItem]) -> list[dict[str, Any]]:
+    return [
+        {
+            "item_code": rc.item_code,
+            "name": rc.name,
+            "slot_category": rc.slot_category.value,
+            "unit_type": rc.unit_type.value,
+            "unit_rate": str(rc.unit_rate),
+        }
+        for rc in rate_card_items
+        if rc.is_active
+    ]
+
+
+def _apply_vision_estimate_to_room(
+    db: Session,
+    studio_id: int,
+    version_id: int,
+    room: ProjectRoom,
+    est: VisionRoomEstimate,
+    rate_card_items: list[RateCardItem],
+    provider_mode: str,
+) -> None:
+    """Populate or update room slot options, furniture preset, and Vision metadata."""
+    opt_repo = TenantRepository(db, studio_id, VersionSlotOption)
+    existing_opts = opt_repo.list_all(
+        VersionSlotOption.version_id == version_id,
+        VersionSlotOption.room_id == room.id,
+    )
+    rc_by_id = {rc.id: rc for rc in rate_card_items}
+
+    pref_map = {
+        OptionSlotCategory.WALL: est.wall_style,
+        OptionSlotCategory.POP_CEILING: est.ceiling_type,
+        OptionSlotCategory.LAMINATE: est.laminate_style,
+    }
+
+    if not existing_opts:
+        for slot_cat, pref_hint in pref_map.items():
+            matched = match_top_template_options(
+                rate_card_items=rate_card_items,
+                slot_category=slot_cat,
+                preference_hint=pref_hint,
+                limit=6,
+            )
+            for opt_rank, (rc_item, score) in enumerate(matched):
+                opt_repo.create(
+                    version_id=version_id,
+                    room_id=room.id,
+                    rate_card_item_id=rc_item.id,
+                    slot_category=slot_cat,
+                    option_label=rc_item.name,
+                    unit_type=rc_item.unit_type,
+                    sac_hsn_code=rc_item.sac_hsn_code,
+                    gst_rate_pct=rc_item.gst_rate_pct,
+                    locked_rate=rc_item.unit_rate,
+                    material_meta=rc_item.material_meta,
+                    match_score=score,
+                    is_selected=(opt_rank == 0),
+                )
+    else:
+        for slot_cat, pref_hint in pref_map.items():
+            if not pref_hint:
+                continue
+            target_code = pref_hint.strip().upper()
+            cat_opts = [o for o in existing_opts if o.slot_category == slot_cat]
+            matched_opt = next(
+                (
+                    o
+                    for o in cat_opts
+                    if o.rate_card_item_id
+                    and rc_by_id.get(o.rate_card_item_id)
+                    and rc_by_id[o.rate_card_item_id].item_code.upper() == target_code
+                ),
+                None,
+            )
+            if matched_opt is not None:
+                for o in cat_opts:
+                    o.is_selected = o.id == matched_opt.id
+
+    overrides: dict[str, Any] = {
+        k: dict(v) if isinstance(v, dict) else v
+        for k, v in (room.wall_overrides or {}).items()
+    }
+    overrides["_vision_meta"] = {
+        "estimated": True,
+        "provider": provider_mode,
+        "lighting_mode": est.lighting_mode,
+        "furniture_preset": est.furniture_preset,
+        "missing_info_flags": list(est.missing_info_flags),
+        "wall_style": est.wall_style,
+        "ceiling_type": est.ceiling_type,
+        "laminate_style": est.laminate_style,
+    }
+
+    if room.room_code == "HALL":
+        valid_furn_codes = {
+            rc.item_code
+            for rc in rate_card_items
+            if rc.is_active and rc.slot_category == SlotCategory.FURNITURE
+        }
+        furn = dict(overrides.get("_furniture") or {})
+        raw_preset = (est.furniture_preset or "keep_existing").strip()
+        if raw_preset.lower() in ("keep_existing", "none", "furn-dining-none"):
+            furn["dining_item_code"] = "FURN-DINING-NONE"
+        elif raw_preset.upper() in valid_furn_codes:
+            furn["dining_item_code"] = raw_preset.upper()
+        furn.setdefault("dining_u", 0.77)
+        furn.setdefault("dining_w", 0.3)
+        furn.setdefault("accent_item_code", "FURN-ACCENT-NONE")
+        furn.setdefault("accent_u", 0.18)
+        furn.setdefault("accent_w", 0.76)
+        overrides["_furniture"] = furn
+
+    room.wall_overrides = overrides
+
+
+@router.post("/projects/from-photos", status_code=status.HTTP_201_CREATED)
+async def create_project_from_photos(
+    photos: list[UploadFile] = File(...),
+    title: str = Form(default="Photo-Drafted Mumbai Flat"),
+    client_name: str = Form(default="Site Walk-in Client"),
+    flat_type: str = Form(default="2BHK"),
+    target_budget: Decimal = Form(default=Decimal("500000.00")),
+    client_state_code: str = Form(default="27"),
+    room_type: str | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    studio: Studio = Depends(get_current_studio),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Create a brand-new Project + v1 DRAFT directly from uploaded room photographs
+    via Gemini Vision (`gemini-4-hydrogen` or local deterministic fallback).
+    Never overwrites existing projects, persists all uploaded photos to `./local_storage`
+    and `project_room_photos`, and enforces `is_verified = False` on every AI-estimated room.
+    """
+    if len(client_state_code.strip()) != 2 or not client_state_code.strip().isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="client_state_code must be a 2-digit Indian GST state code (e.g. '27').",
+        )
+
+    image_items: list[dict[str, Any]] = []
+    for up in photos:
+        raw = await up.read()
+        if not raw:
+            continue
+        image_items.append(
+            {
+                "filename": up.filename or "room_photo.jpg",
+                "bytes": raw,
+                "mime_type": up.content_type or "image/jpeg",
+            }
+        )
+    if not image_items:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload at least one non-empty room image file.",
+        )
+
+    proj_repo = TenantRepository(db, studio.id, Project)
+    ver_repo = TenantRepository(db, studio.id, ProjectVersion)
+    room_repo = TenantRepository(db, studio.id, ProjectRoom)
+    photo_repo = TenantRepository(db, studio.id, ProjectRoomPhoto)
+    rc_repo = TenantRepository(db, studio.id, RateCardItem)
+    audit_repo = TenantRepository(db, studio.id, SelectionAuditLog)
+
+    rate_card_items = list(rc_repo.list_all(RateCardItem.is_active == True))  # noqa: E712
+    vision_payload, provider_mode = analyze_room_photos(
+        images=image_items,
+        notes=notes,
+        room_type_override=room_type,
+        available_rate_cards=_rate_card_catalog_summary(rate_card_items),
+        flat_type_hint=flat_type,
+        include_full_flat_defaults=True,
+    )
+
+    project = proj_repo.create(
+        title=title.strip() or "Photo-Drafted Mumbai Flat",
+        flat_type=vision_payload.flat_type or flat_type,
+        client_name=client_name.strip() or "Site Walk-in Client",
+        client_state_code=client_state_code.strip(),
+        target_budget=target_budget.quantize(Decimal("0.01")),
+        ai_summary=vision_payload.summary,
+    )
+    db.flush()
+
+    version = ver_repo.create(
+        project_id=project.id,
+        version_number=1,
+        status=VersionStatus.DRAFT,
+        is_paid_revision=False,
+        revision_fee=Decimal("0.00"),
+    )
+    db.flush()
+
+    rooms_by_code: dict[str, ProjectRoom] = {}
+    for idx, est in enumerate(vision_payload.rooms, start=1):
+        code = est.room_type.strip().upper().replace(" ", "_")
+        if code in rooms_by_code:
+            continue
+        mx, mz = DEFAULT_ROOM_MARKERS.get(
+            code, (Decimal(str((idx - 1) * 10)), Decimal("0.00"))
+        )
+        room = room_repo.create(
+            version_id=version.id,
+            room_code=code,
+            display_name=est.label.strip(),
+            length_ft=est.length_ft,
+            width_ft=est.width_ft,
+            height_ft=est.height_ft,
+            wardrobe_sqft=est.wardrobe_sqft,
+            deduction_sqft=est.beam_window_deduction_sqft,
+            is_verified=False,  # Hard safety gate
+            site_notes=est.site_notes,
+            marker_x=mx,
+            marker_z=mz,
+            display_order=idx,
+        )
+        db.flush()
+        rooms_by_code[code] = room
+        _apply_vision_estimate_to_room(
+            db=db,
+            studio_id=studio.id,
+            version_id=version.id,
+            room=room,
+            est=est,
+            rate_card_items=rate_card_items,
+            provider_mode=provider_mode,
+        )
+
+    # Persist every uploaded image into ./local_storage and project_room_photos
+    fallback_room = next(iter(rooms_by_code.values()))
+    mapping_by_idx = {pm.photo_index: pm for pm in vision_payload.photo_mappings}
+    for idx, img in enumerate(image_items):
+        pm = mapping_by_idx.get(idx)
+        target_code = (pm.room_type.strip().upper().replace(" ", "_") if pm else fallback_room.room_code)
+        target_room = rooms_by_code.get(target_code, fallback_room)
+        tag = pm.photo_tag if pm else PhotoTag.GENERAL
+        caption = pm.caption if pm else f"Uploaded photo: {img['filename']}"
+
+        rel_dir = storage_service.save_room_photo_dir(studio.id, project.id, target_room.id)
+        safe_name = storage_service.sanitize_filename(img["filename"], fallback="room_photo.jpg")
+        rel_path = f"{rel_dir}/{uuid.uuid4().hex[:10]}_{safe_name}"
+        saved_rel, public_url = storage_service.save_bytes(img["bytes"], rel_path)
+
+        photo_repo.create(
+            room_id=target_room.id,
+            file_path=saved_rel,
+            file_url=public_url,
+            photo_tag=tag,
+            caption=caption,
+            ai_annotations={
+                "detected_features": list(pm.detected_features) if pm else [],
+                "suggested_tag": tag.value,
+                "analyzer_mode": provider_mode,
+                "source": "vision_room_draft",
+            },
+        )
+
+    db.flush()
+    hud = recalculate_version_totals(db, studio, project, version)
+    audit_repo.create(
+        version_id=version.id,
+        action="AI_PHOTO_DRAFT",
+        new_state={
+            "provider": provider_mode,
+            "photo_count": len(image_items),
+            "room_codes": list(rooms_by_code.keys()),
+        },
+        delta_inr=version.live_total,
+        remarks=f"Vision photo-to-draft created from {len(image_items)} photo(s) ({provider_mode}); all rooms unverified.",
+    )
+    db.commit()
+
+    loaded = _load_version_detail(db, studio.id, version.id)
+    return {
+        "ai_provider": provider_mode,
+        "vision_analysis": vision_payload.model_dump(mode="json"),
+        "version": ProjectVersionDetailRead.model_validate(loaded).model_dump(mode="json"),
+        "hud": hud.model_dump(mode="json"),
+    }
+
+
+@router.post("/projects/{project_id}/rooms/analyze-photos", status_code=status.HTTP_200_OK)
+async def analyze_project_room_photos(
+    project_id: int,
+    photos: list[UploadFile] | None = File(default=None),
+    room_id: int | None = Form(default=None),
+    room_type: str | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    version_id: int | None = Form(default=None),
+    studio: Studio = Depends(get_current_studio),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Analyze uploaded room photos (or re-analyze already uploaded photos for `room_id`)
+    on an existing editable project version inside a `SELECT ... FOR UPDATE` transaction.
+    Enforces `HTTP 409 Conflict` if the version is `FINAL_LOCKED` and forces `is_verified = False`
+    on every Vision-estimated room.
+    """
+    proj_repo = TenantRepository(db, studio.id, Project)
+    ver_repo = TenantRepository(db, studio.id, ProjectVersion)
+    room_repo = TenantRepository(db, studio.id, ProjectRoom)
+    photo_repo = TenantRepository(db, studio.id, ProjectRoomPhoto)
+    rc_repo = TenantRepository(db, studio.id, RateCardItem)
+    audit_repo = TenantRepository(db, studio.id, SelectionAuditLog)
+
+    project = proj_repo.get_by_id(project_id)
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project {project_id} not found for this studio.",
+        )
+
+    if version_id is not None:
+        version = ver_repo.get_by_id(version_id, for_update=True)
+        if version is None or version.project_id != project.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Version {version_id} not found for project {project_id}.",
+            )
+    else:
+        latest = ver_repo.list_all(
+            ProjectVersion.project_id == project.id,
+            order_by=ProjectVersion.version_number.desc(),
+        )
+        if not latest:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No versions found for project {project_id}.",
+            )
+        version = ver_repo.get_by_id(latest[0].id, for_update=True)
+        assert version is not None
+
+    if version.status == VersionStatus.FINAL_LOCKED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Version v{version.version_number} is FINAL_LOCKED and immutable. "
+                "Clone a Paid Revision (v2) or create a new project from photos instead."
+            ),
+        )
+
+    existing_rooms = list(
+        room_repo.list_all(
+            ProjectRoom.version_id == version.id,
+            order_by=ProjectRoom.display_order.asc(),
+        )
+    )
+    rooms_by_id = {r.id: r for r in existing_rooms}
+    rooms_by_code = {r.room_code.upper(): r for r in existing_rooms}
+
+    target_room_override = room_type
+    specific_room: ProjectRoom | None = None
+    if room_id is not None:
+        specific_room = rooms_by_id.get(room_id)
+        if specific_room is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Room {room_id} not found in version {version.id}.",
+            )
+        if not target_room_override:
+            target_room_override = specific_room.room_code
+
+    # Collect newly uploaded files, OR load already-uploaded photos from disk for `room_id`
+    uploaded_image_items: list[dict[str, Any]] = []
+    reused_photo_rows: list[ProjectRoomPhoto] = []
+
+    if photos:
+        for up in photos:
+            raw = await up.read()
+            if not raw:
+                continue
+            uploaded_image_items.append(
+                {
+                    "filename": up.filename or "room_photo.jpg",
+                    "bytes": raw,
+                    "mime_type": up.content_type or "image/jpeg",
+                }
+            )
+
+    analysis_images: list[dict[str, Any]] = list(uploaded_image_items)
+    if not analysis_images:
+        if specific_room is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Upload one or more room photos, or supply room_id with existing uploaded photos.",
+            )
+        existing_photos = list(
+            photo_repo.list_all(
+                ProjectRoomPhoto.room_id == specific_room.id,
+                order_by=ProjectRoomPhoto.uploaded_at.desc(),
+            )
+        )
+        for p in existing_photos:
+            try:
+                abs_path = storage_service.get_absolute_path(p.file_path)
+                if abs_path.exists():
+                    raw = abs_path.read_bytes()
+                    ext = abs_path.suffix.lower()
+                    mime = (
+                        "image/png"
+                        if ext == ".png"
+                        else ("image/webp" if ext == ".webp" else "image/jpeg")
+                    )
+                    analysis_images.append(
+                        {
+                            "filename": abs_path.name,
+                            "bytes": raw,
+                            "mime_type": mime,
+                        }
+                    )
+                    reused_photo_rows.append(p)
+            except ValueError:
+                continue
+        if not analysis_images:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"No uploaded site photos found for {specific_room.display_name}. Upload at least one photo first.",
+            )
+
+    rate_card_items = list(rc_repo.list_all(RateCardItem.is_active == True))  # noqa: E712
+    vision_payload, provider_mode = analyze_room_photos(
+        images=analysis_images,
+        notes=notes,
+        room_type_override=target_room_override,
+        available_rate_cards=_rate_card_catalog_summary(rate_card_items),
+        flat_type_hint=project.flat_type,
+        include_full_flat_defaults=False,
+    )
+
+    prev_total = version.live_total
+    next_order = max((r.display_order for r in existing_rooms), default=0) + 1
+    touched_rooms: list[str] = []
+
+    for est in vision_payload.rooms:
+        code = est.room_type.strip().upper().replace(" ", "_")
+        room = specific_room if (specific_room is not None and specific_room.room_code.upper() == code) else rooms_by_code.get(code)
+        if room is None:
+            mx, mz = DEFAULT_ROOM_MARKERS.get(
+                code, (Decimal(str((next_order - 1) * 10)), Decimal("0.00"))
+            )
+            room = room_repo.create(
+                version_id=version.id,
+                room_code=code,
+                display_name=est.label.strip(),
+                length_ft=est.length_ft,
+                width_ft=est.width_ft,
+                height_ft=est.height_ft,
+                wardrobe_sqft=est.wardrobe_sqft,
+                deduction_sqft=est.beam_window_deduction_sqft,
+                is_verified=False,
+                site_notes=est.site_notes,
+                marker_x=mx,
+                marker_z=mz,
+                display_order=next_order,
+            )
+            next_order += 1
+            db.flush()
+            rooms_by_code[code] = room
+        else:
+            room.length_ft = est.length_ft
+            room.width_ft = est.width_ft
+            room.height_ft = est.height_ft
+            if est.wardrobe_sqft > Decimal("0.00"):
+                room.wardrobe_sqft = est.wardrobe_sqft
+            room.deduction_sqft = est.beam_window_deduction_sqft
+            room.site_notes = est.site_notes
+            # Hard Safety Rule: AI-estimated room must be re-verified with tape measure
+            room.is_verified = False
+            room.verified_at = None
+
+        _apply_vision_estimate_to_room(
+            db=db,
+            studio_id=studio.id,
+            version_id=version.id,
+            room=room,
+            est=est,
+            rate_card_items=rate_card_items,
+            provider_mode=provider_mode,
+        )
+        touched_rooms.append(room.room_code)
+
+    mapping_by_idx = {pm.photo_index: pm for pm in vision_payload.photo_mappings}
+    fallback_room = specific_room or next(iter(rooms_by_code.values()))
+
+    if uploaded_image_items:
+        for idx, img in enumerate(uploaded_image_items):
+            pm = mapping_by_idx.get(idx)
+            tcode = (pm.room_type.strip().upper().replace(" ", "_") if pm else fallback_room.room_code)
+            target_room = rooms_by_code.get(tcode, fallback_room)
+            tag = pm.photo_tag if pm else PhotoTag.GENERAL
+            caption = pm.caption if pm else f"Uploaded photo: {img['filename']}"
+
+            rel_dir = storage_service.save_room_photo_dir(studio.id, project.id, target_room.id)
+            safe_name = storage_service.sanitize_filename(img["filename"], fallback="room_photo.jpg")
+            rel_path = f"{rel_dir}/{uuid.uuid4().hex[:10]}_{safe_name}"
+            saved_rel, public_url = storage_service.save_bytes(img["bytes"], rel_path)
+
+            photo_repo.create(
+                room_id=target_room.id,
+                file_path=saved_rel,
+                file_url=public_url,
+                photo_tag=tag,
+                caption=caption,
+                ai_annotations={
+                    "detected_features": list(pm.detected_features) if pm else [],
+                    "suggested_tag": tag.value,
+                    "analyzer_mode": provider_mode,
+                    "source": "vision_room_analyze",
+                },
+            )
+    else:
+        for idx, photo_row in enumerate(reused_photo_rows):
+            pm = mapping_by_idx.get(idx)
+            if pm is None:
+                continue
+            photo_row.photo_tag = pm.photo_tag
+            photo_row.ai_annotations = {
+                "detected_features": list(pm.detected_features),
+                "suggested_tag": pm.photo_tag.value,
+                "analyzer_mode": provider_mode,
+                "source": "vision_room_reestimate",
+            }
+
+    project.ai_summary = vision_payload.summary
+    db.flush()
+    hud = recalculate_version_totals(db, studio, project, version)
+    audit_repo.create(
+        version_id=version.id,
+        action="AI_PHOTO_ANALYZE",
+        new_state={
+            "provider": provider_mode,
+            "photo_count": len(analysis_images),
+            "rooms_updated": touched_rooms,
+        },
+        delta_inr=(version.live_total - prev_total).quantize(Decimal("0.01")),
+        remarks=f"Vision analyzed {len(analysis_images)} photo(s) ({provider_mode}); rooms reset to unverified.",
+    )
+    db.commit()
+
+    loaded = _load_version_detail(db, studio.id, version.id)
+    return {
+        "ai_provider": provider_mode,
+        "vision_analysis": vision_payload.model_dump(mode="json"),
         "version": ProjectVersionDetailRead.model_validate(loaded).model_dump(mode="json"),
         "hud": hud.model_dump(mode="json"),
     }

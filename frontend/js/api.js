@@ -87,6 +87,13 @@ export const api = {
     });
   },
 
+  updateRoomPlanner(roomId, payload) {
+    return request(`/api/rooms/${roomId}/planner`, {
+      method: "PATCH",
+      json: payload,
+    });
+  },
+
   getVersion(versionId) {
     return request(`/api/versions/${versionId}`);
   },
@@ -158,6 +165,20 @@ export const api = {
 
   createProjectFromCall(formData) {
     return request("/api/projects/from-call", {
+      method: "POST",
+      body: formData,
+    });
+  },
+
+  createProjectFromPhotos(formData) {
+    return request("/api/projects/from-photos", {
+      method: "POST",
+      body: formData,
+    });
+  },
+
+  analyzeProjectPhotos(projectId, formData) {
+    return request(`/api/projects/${projectId}/rooms/analyze-photos`, {
       method: "POST",
       body: formData,
     });

@@ -36,10 +36,10 @@ from schemas import (
     ProjectRoomRead,
     RoomDimensionsUpdate,
     RoomFurnitureUpdate,
+    RoomPlannerUpdate,
     RoomVerifyRequest,
     WallCustomizationRequest,
 )
-from services.ai_call_parser import analyze_room_site_photo
 from services.pricing import get_room_wall_specs, recalculate_version_totals
 from services.storage import storage_service
 
@@ -350,6 +350,89 @@ def update_room_furniture(
     }
 
 
+@router.patch("/rooms/{room_id}/planner")
+def update_room_planner(
+    room_id: int,
+    payload: RoomPlannerUpdate,
+    studio: Studio = Depends(get_current_studio),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Persist custom wall openings (windows/doors), modular kitchen layout/counter lengths,
+    and resizable bedroom wardrobe configuration inside `project_rooms.wall_overrides["_planner"]`.
+    Automatically updates `room.wardrobe_sqft` with exact `Decimal` math for wardrobe/kitchen
+    resizes and recalculates exact INR + GST totals inside `SELECT ... FOR UPDATE`.
+    """
+    room, version, project = _get_room_and_lock_version(db, studio.id, room_id)
+    audit_repo = TenantRepository(db, studio.id, SelectionAuditLog)
+
+    prev_total = version.live_total
+    overrides: dict[str, Any] = {
+        k: dict(v) if isinstance(v, dict) else v
+        for k, v in (room.wall_overrides or {}).items()
+    }
+    planner = dict(overrides.get("_planner") or {})
+
+    if payload.openings is not None:
+        valid_wall_ids = {spec.wall_id for spec in get_room_wall_specs(room)}
+        cleaned_openings = []
+        for op in payload.openings:
+            if op.wall_id not in valid_wall_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Opening wall_id '{op.wall_id}' does not belong to room '{room.room_code}'.",
+                )
+            item = op.model_dump(mode="json")
+            if op.kind == "door":
+                item["sill_ft"] = "0.00"
+            cleaned_openings.append(item)
+        planner["openings"] = cleaned_openings
+
+    if payload.kitchen is not None:
+        planner["kitchen"] = payload.kitchen.model_dump(mode="json")
+        if room.room_code == "KITCHEN":
+            total_run = payload.kitchen.counter_length_ft
+            if payload.kitchen.layout in ("l_shaped", "parallel"):
+                total_run = total_run + payload.kitchen.return_leg_ft
+            # Standard modular elevation factor: base (2.75 ft) + wall cabinets (2.25 ft) + loft (1.50 ft)
+            elev_factor = Decimal("6.50") if payload.kitchen.include_loft else Decimal("5.00")
+            room.wardrobe_sqft = (total_run * elev_factor).quantize(Decimal("0.01"))
+
+    if payload.wardrobe is not None:
+        planner["wardrobe"] = payload.wardrobe.model_dump(mode="json")
+        # Exact Decimal front elevation SQFT: Width * Height (plus 12% loft/carcass factor if floor-to-ceiling loft)
+        base_sqft = payload.wardrobe.width_ft * payload.wardrobe.height_ft
+        if payload.wardrobe.door_style == "loft_ceiling":
+            base_sqft = base_sqft * Decimal("1.10")
+        room.wardrobe_sqft = base_sqft.quantize(Decimal("0.01"))
+
+    overrides["_planner"] = planner
+    room.wall_overrides = overrides
+
+    hud = recalculate_version_totals(db, studio, project, version)
+    audit_repo.create(
+        version_id=version.id,
+        action="ROOM_PLANNER_UPDATE",
+        new_state={
+            "room_id": room.id,
+            "wardrobe_sqft": str(room.wardrobe_sqft),
+            "openings_count": len(planner.get("openings") or []),
+            "has_kitchen": "kitchen" in planner,
+            "has_wardrobe": "wardrobe" in planner,
+        },
+        delta_inr=(version.live_total - prev_total).quantize(Decimal("0.01")),
+        remarks=f"Updated {room.display_name} 3D planner layout (openings/kitchen/wardrobe).",
+    )
+
+    db.commit()
+    db.refresh(room)
+
+    return {
+        "room": ProjectRoomRead.model_validate(room).model_dump(mode="json"),
+        "hud": hud.model_dump(mode="json"),
+    }
+
+
 @router.get("/rooms/{room_id}/photos", response_model=list[ProjectRoomPhotoRead])
 def list_room_photos(
     room_id: int,
@@ -386,7 +469,8 @@ async def upload_room_photo(
 ) -> ProjectRoomPhoto:
     """
     Upload a Mumbai site photo (beams, columns, offsets, switchboards, windows, plumbing)
-    to local disk (`./local_storage`) and attach structured AI/tag annotations.
+    strictly fast: saves to local disk (`./local_storage`) and inserts into MySQL only
+    (zero Gemini API calls on plain upload).
     """
     room, version, project = _get_room_and_lock_version(db, studio.id, room_id)
 
@@ -404,16 +488,6 @@ async def upload_room_photo(
     rel_path = f"{rel_dir}/{uuid.uuid4().hex[:10]}_{safe_name}"
     saved_rel, public_url = storage_service.save_bytes(image_bytes, rel_path)
 
-    ai_annotation, ai_mode = analyze_room_site_photo(
-        image_bytes=image_bytes,
-        mime_type=photo_file.content_type or "image/jpeg",
-        room_name=room.display_name,
-        user_tag=photo_tag,
-        caption=caption,
-    )
-    annotations_json = ai_annotation.model_dump(mode="json")
-    annotations_json["analyzer_mode"] = ai_mode
-
     photo_repo = TenantRepository(db, studio.id, ProjectRoomPhoto)
     photo = photo_repo.create(
         room_id=room.id,
@@ -421,7 +495,7 @@ async def upload_room_photo(
         file_url=public_url,
         photo_tag=photo_tag,
         caption=caption,
-        ai_annotations=annotations_json,
+        ai_annotations=None,
     )
     db.commit()
     db.refresh(photo)

@@ -11,7 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/styles.css?v=8" />
+  <link rel="stylesheet" href="/css/styles.css?v=10" />
   <link rel="icon" type="image/png" href="/logo.png?v=2">
 
   <script type="importmap">
@@ -78,12 +78,17 @@
 
         <!-- Subtle Dismissible Walkthrough Control Hint -->
         <div id="walkthroughHint" class="walkthrough-hint" role="note">
-          <span>Drag to look · Click floor or WASD to move · Drag wall decor &amp; dining set directly</span>
+          <span>Drag to look · Click floor or WASD to move · Drag decor, openings, dining &amp; wardrobe directly</span>
           <button id="btnDismissHint" class="hint-close" type="button" aria-label="Dismiss hint">×</button>
         </div>
 
-        <!-- Minimal Top-Right Camera & Staging Controls -->
+        <!-- Minimal Top-Right Camera, Lighting Mood & Staging Controls -->
         <div class="viewport-controls">
+          <div class="mood-segmented" id="lightingMoodBar" role="group" aria-label="Lighting Mood">
+            <button type="button" class="mood-btn active" data-mood="morning" title="Morning Daylight (cool crisp sun)">Morning</button>
+            <button type="button" class="mood-btn" data-mood="golden" title="Golden Hour (warm slanted afternoon light)">Golden</button>
+            <button type="button" class="mood-btn" data-mood="evening_mood" title="Warm Evening (3000K cove + chandelier)">Evening</button>
+          </div>
           <button id="btnCamCenter" class="vp-chip" type="button" title="Move to center of active room">
             Room Center
           </button>
@@ -189,15 +194,15 @@
               <div class="form-grid-3">
                 <label class="field">
                   <span>Length (ft)</span>
-                  <input type="number" step="0.25" min="2" max="80" id="inputLength" required />
+                  <input type="number" step="0.01" min="2" max="80" id="inputLength" required />
                 </label>
                 <label class="field">
                   <span>Width (ft)</span>
-                  <input type="number" step="0.25" min="2" max="80" id="inputWidth" required />
+                  <input type="number" step="0.01" min="2" max="80" id="inputWidth" required />
                 </label>
                 <label class="field">
                   <span>Height (ft)</span>
-                  <input type="number" step="0.25" min="7" max="18" id="inputHeight" required />
+                  <input type="number" step="0.01" min="7" max="18" id="inputHeight" required />
                 </label>
               </div>
 
@@ -247,7 +252,12 @@
                 <span class="eyebrow">Site Reality Reference</span>
                 <h2 class="card-title" id="photoCardTitle">Living Hall Site Photos</h2>
               </div>
-              <span class="mono muted-sm" id="photoCountLabel">0 photos</span>
+              <div class="photo-card-head-actions">
+                <span class="mono muted-sm" id="photoCountLabel">0 photos</span>
+                <button id="btnAutoEstimateRoomPhotos" type="button" class="btn btn-outline btn-sm" title="Run Gemini Vision on this room's uploaded photos to estimate dimensions & beams">
+                  Auto-Estimate from Uploaded Photos
+                </button>
+              </div>
             </div>
 
             <form id="photoUploadForm" class="photo-upload-bar">
@@ -297,66 +307,167 @@
         </div>
 
         <div class="two-col-grid">
-          <!-- Left Card: Hinglish / English Call Upload Form -->
-          <div class="editorial-card">
-            <div class="card-head">
-              <div>
-                <span class="eyebrow">New Project Draft</span>
-                <h2 class="card-title">Upload Call Recording or Transcript</h2>
+          <!-- Left Column: Vision Photo-to-Draft + Classic Call Upload -->
+          <div class="stack-col">
+            <!-- Vision Room-Draft Analyzer Card -->
+            <div class="editorial-card">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Gemini Vision Room-Draft Analyzer</span>
+                  <h2 class="card-title">Analyze Room Photos → Draft Flat</h2>
+                </div>
+                <span class="vision-estimate-badge">Unverified Draft</span>
               </div>
+
+              <form id="visionPhotoForm" class="clean-form">
+                <div id="visionDropzone" class="vision-dropzone" tabindex="0" role="button" aria-label="Upload multiple room photographs">
+                  <input type="file" id="visionPhotoInput" accept="image/*" multiple class="sr-only" />
+                  <div class="vision-dropzone-title">Drop 2–6 Mumbai flat room photos here, or click to browse</div>
+                  <div class="muted-sm">Hall, Kitchen, Bedroom, Washroom, or Main Door · JPG, PNG, WebP</div>
+                </div>
+
+                <div id="visionThumbStrip" class="vision-thumb-grid hidden"></div>
+
+                <label class="vision-checkbox-row">
+                  <input type="checkbox" id="visionCreateNewProj" checked />
+                  <span><strong>Create as New Project</strong> (keep current project safe)</span>
+                </label>
+
+                <div id="visionNewProjFields" class="clean-form" style="gap: 10px;">
+                  <div class="form-grid-2">
+                    <label class="field">
+                      <span>Project Name</span>
+                      <input type="text" id="visionTitle" placeholder="e.g. Malad West 2BHK — Photo Draft" value="Mumbai Flat — Photo Draft" />
+                    </label>
+                    <label class="field">
+                      <span>Client Name</span>
+                      <input type="text" id="visionClientName" placeholder="e.g. Deshmukh Family" value="Walk-in Client" />
+                    </label>
+                  </div>
+                  <div class="form-grid-3">
+                    <label class="field">
+                      <span>Flat Type</span>
+                      <select id="visionFlatType" class="editorial-input">
+                        <option value="1BHK">1BHK</option>
+                        <option value="2BHK" selected>2BHK</option>
+                        <option value="3BHK">3BHK</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Target Budget (₹)</span>
+                      <input type="number" step="5000" min="50000" id="visionBudget" value="500000" />
+                    </label>
+                    <label class="field">
+                      <span>GST State Code</span>
+                      <input type="text" id="visionStateCode" value="27" maxlength="2" pattern="[0-9]{2}" />
+                    </label>
+                  </div>
+                </div>
+
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Room Scope (Optional Override)</span>
+                    <select id="visionRoomOverride" class="editorial-input">
+                      <option value="">Auto-Detect Rooms from Photos</option>
+                      <option value="HALL">Living Hall</option>
+                      <option value="KITCHEN">Modular Kitchen</option>
+                      <option value="MASTER_BEDROOM">Master Bedroom</option>
+                      <option value="MAIN_DOOR">Main Door Foyer</option>
+                      <option value="WASHROOM">Master Washroom</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Optional Site Notes / Existing Furniture</span>
+                    <input type="text" id="visionNotes" placeholder="e.g. Keep existing sofa; 14-in beam across hall" />
+                  </label>
+                </div>
+
+                <div class="form-footer-row">
+                  <span id="visionSelectedCount" class="mono muted-sm" style="margin-right: auto;">0 photos selected</span>
+                  <button type="submit" id="btnAnalyzeVisionPhotos" class="btn btn-primary">
+                    Analyze Photos &amp; Build 3D Draft
+                  </button>
+                </div>
+              </form>
             </div>
 
-            <form id="callDraftForm" class="clean-form">
-              <div class="form-grid-2">
-                <label class="field">
-                  <span>Project Title</span>
-                  <input type="text" id="callTitle" required placeholder="e.g. Joshi 2BHK — Powai Lakeview" />
-                </label>
-                <label class="field">
-                  <span>Client Name</span>
-                  <input type="text" id="callClientName" required placeholder="e.g. Sneha Joshi" />
-                </label>
+            <!-- Classic Hinglish / English Call Upload Form (Untouched) -->
+            <div class="editorial-card">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Discovery Call Intake</span>
+                  <h2 class="card-title">Upload Call Recording or Transcript</h2>
+                </div>
               </div>
 
-              <div class="form-grid-3">
-                <label class="field">
-                  <span>Flat Type</span>
-                  <select id="callFlatType" class="editorial-input">
-                    <option value="1BHK">1BHK</option>
-                    <option value="2BHK" selected>2BHK</option>
-                    <option value="3BHK">3BHK</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Target Budget (INR)</span>
-                  <input type="number" step="5000" min="50000" id="callBudget" value="500000" required />
-                </label>
-                <label class="field">
-                  <span>GST State Code</span>
-                  <input type="text" id="callStateCode" value="27" maxlength="2" pattern="[0-9]{2}" required />
-                </label>
-              </div>
+              <form id="callDraftForm" class="clean-form">
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Project Title</span>
+                    <input type="text" id="callTitle" required placeholder="e.g. Joshi 2BHK — Powai Lakeview" />
+                  </label>
+                  <label class="field">
+                    <span>Client Name</span>
+                    <input type="text" id="callClientName" required placeholder="e.g. Sneha Joshi" />
+                  </label>
+                </div>
 
-              <label class="field">
-                <span>Hinglish / English Call Transcript</span>
-                <textarea id="callTranscript" rows="5" placeholder="e.g. Namaste, Powai mein 2BHK flat hai, budget 5 lakh hai. Hall 16x11 warm cove POP ceiling aur fluted oak wall accent chahiye. Kitchen 10 by 8 champagne acrylic laminate aur master bedroom 13x11 sage limewash wall..."></textarea>
-              </label>
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Flat Type</span>
+                    <select id="callFlatType" class="editorial-input">
+                      <option value="1BHK">1BHK</option>
+                      <option value="2BHK" selected>2BHK</option>
+                      <option value="3BHK">3BHK</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Target Budget (INR)</span>
+                    <input type="number" step="5000" min="50000" id="callBudget" value="500000" required />
+                  </label>
+                  <label class="field">
+                    <span>GST State Code</span>
+                    <input type="text" id="callStateCode" value="27" maxlength="2" pattern="[0-9]{2}" required />
+                  </label>
+                </div>
 
-              <label class="field">
-                <span>Optional Call Audio Recording (.mp3, .wav, .m4a)</span>
-                <input type="file" id="callAudioInput" accept="audio/*" />
-              </label>
+                <label class="field">
+                  <span>Hinglish / English Call Transcript</span>
+                  <textarea id="callTranscript" rows="4" placeholder="e.g. Namaste, Powai mein 2BHK flat hai, budget 5 lakh hai. Hall 16x11 warm cove POP ceiling aur fluted oak wall accent chahiye. Kitchen 10 by 8 champagne acrylic laminate aur master bedroom 13x11 sage limewash wall..."></textarea>
+                </label>
 
-              <div class="form-footer-row">
-                <button type="submit" id="btnSubmitCallDraft" class="btn btn-primary">
-                  Analyze Call &amp; Create Unverified Draft
-                </button>
-              </div>
-            </form>
+                <label class="field">
+                  <span>Optional Call Audio Recording (.mp3, .wav, .m4a)</span>
+                  <input type="file" id="callAudioInput" accept="audio/*" />
+                </label>
+
+                <div class="form-footer-row">
+                  <button type="submit" id="btnSubmitCallDraft" class="btn btn-outline">
+                    Analyze Call &amp; Create Unverified Draft
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
 
-          <!-- Right Card: Extracted Gemini JSON, Missing Info Flags & Top Templates -->
+          <!-- Right Column: Vision Room Summary, Missing Info Flags & Top Templates -->
           <div class="stack-col">
+            <div id="visionResultsCard" class="editorial-card hidden">
+              <div class="card-head">
+                <div>
+                  <span class="eyebrow">Vision Room-by-Room Estimate</span>
+                  <h2 class="card-title">Extracted Flat Layout &amp; Obstructions</h2>
+                </div>
+                <span class="vision-estimate-badge">Estimated — verify with tape measure before locking</span>
+              </div>
+              <div id="visionSummaryMeta" class="muted-sm" style="margin-bottom: 12px;"></div>
+              <div id="visionRoomSummaryList" class="vision-room-list"></div>
+              <div class="form-footer-row" style="margin-top: 14px;">
+                <button id="btnVisionOpenShowroom" type="button" class="btn btn-primary">
+                  Open Draft in 3D Showroom →
+                </button>
+              </div>
+            </div>
             <div class="editorial-card">
               <div class="card-head">
                 <div>
@@ -612,6 +723,6 @@
   <!-- Toast Notifications -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=8"></script>
+  <script type="module" src="/js/app.js?v=10"></script>
 </body>
 </html>
